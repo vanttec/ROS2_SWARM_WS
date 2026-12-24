@@ -17,7 +17,7 @@ formation_leader:
     min_separation: 1.5         # m, shapes or transitions closer than this are rejected
     rate_hz: 20.0
     # Keep max_speed_xy + max_yaw_rate * formation radius below v_max_xy (README, "Authority").
-    max_speed_xy: 0.3           # m/s
+    max_speed_xy: 0.8           # m/s; close to walking pace, for following the mochila
     max_speed_z: 0.2            # m/s
     max_yaw_rate: 0.15          # rad/s
     max_accel: 0.5              # m/s^2
@@ -30,7 +30,7 @@ formation_leader:
 /**/formation_controller:
   ros__parameters:
     k: 0.8                      # 1/s; error decays as exp(-k t) near the target
-    v_max_xy: 1.0               # m/s; same as command_bridge's clamp
+    v_max_xy: 1.5               # m/s; run command_bridge with -p max_xy_speed:=1.5 to match
     v_max_z: 0.5                # m/s; same as command_bridge's clamp
     k_yaw: 0.8                  # 1/s
     yaw_rate_max: 0.5           # rad/s; same as command_bridge's clamp

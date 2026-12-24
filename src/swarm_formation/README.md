@@ -50,8 +50,8 @@ no D term on measured velocity. Without it the drones would trail a moving leade
 
 **Authority.** The whole command is also clamped to v_max (and `command_bridge` clamps it
 again). The proof above holds as long as **‖v_d‖ < v_max**, which leaves the feedback room to
-act. v_d is the leader's speed plus ω × r, so the leader limits (0.3 m/s, 0.15 rad/s) are set well
-below v_max = 1 m/s: 0.3 + 0.15 × 4.5 m = 0.98 m/s at the ends of a 3 m line turning at full rate.
+act. v_d is the leader's speed plus ω × r, so the leader limits (0.8 m/s, 0.15 rad/s) are set
+below v_max = 1.5 m/s: 0.8 + 0.15 × 4.5 m = 1.475 m/s at the ends of a 3 m line turning at full rate.
 If you widen the formation or speed up the leader, keep that sum below v_max.
 
 **Integral (optional, off).** `ki > 0` adds `ki·∫e dt`, for a steady wind or a velocity-loop
@@ -135,7 +135,13 @@ as a backstop.
 
 Bring up the simulation as in [`docs/GAZEBO_RUNBOOK.md`](../../docs/GAZEBO_RUNBOOK.md) (Gazebo,
 four SITL instances, `mavros_sitl_x4.launch.py`), then `odom_relay` **before takeoff** and
-`command_bridge`. Then:
+`command_bridge` with `max_xy_speed` raised to match `v_max_xy` (its default 1.0 would cut it):
+
+```bash
+ros2 run swarm_nodes command_bridge --ros-args -p max_xy_speed:=1.5
+```
+
+Then:
 
 ```bash
 ros2 launch swarm_formation formation.launch.py use_sim_time:=true record:=true
@@ -172,10 +178,10 @@ ros2 run swarm_formation plot_errors rosbag2_<date> --out errors.png
 | Parameter | Raise it and… | Default |
 | --- | --- | --- |
 | `k` (1/s) | the error dies faster (time constant 1/k), but the outer loop gets closer to ArduCopter's own velocity-loop bandwidth, where the integrator model stops holding. Only 0.8 has been tested; raise in small steps | 0.8 |
-| `v_max_xy`, `v_max_z` | large errors close faster; the cap on the whole command. Keep them at or below `command_bridge`'s limits (1.0 / 0.5), which clamp anyway | 1.0 / 0.5 |
+| `v_max_xy`, `v_max_z` | large errors close faster; the cap on the whole command. Keep them at or below `command_bridge`'s limits (`max_xy_speed`, `max_z_speed`), which clamp anyway | 1.5 / 0.5 |
 | `k_yaw` | heading converges faster; capped by `yaw_rate_max` | 0.8 |
 | `ki` | steady wind offsets get removed; too high and it oscillates. If a constant offset appears outdoors, 0.05–0.1 is a cautious (untested) place to start | 0 |
-| leader `max_speed_xy`, `max_yaw_rate` | the formation moves faster, but eats the feedback's authority (see above) | 0.3, 0.15 |
+| leader `max_speed_xy`, `max_yaw_rate` | the formation moves faster, but eats the feedback's authority (see above) | 0.8, 0.15 |
 | `transition_time` | shape changes are gentler and tracking error during them shrinks | 6 s |
 
 Start with defaults, watch `|e|` in the panel or the bag, and change one thing at a time.
