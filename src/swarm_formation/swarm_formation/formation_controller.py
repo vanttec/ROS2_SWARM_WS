@@ -6,7 +6,18 @@ In GUIDED, ArduCopter tracks velocity itself, so the drone is modelled as p' = u
 
 V = 1/2 |e|^2 gives V' = -|e| v_max tanh(K |e| / v_max) < 0, so the error converges (README.md).
 
-In:  odom, formation_target, mavros/state.  Out: cmd_vel (to command_bridge), formation_error.
+With interface:=acceleration the drone is p'' = a instead (command_bridge, acceleration
+interface), and the law above becomes the outer loop of a cascade. Its output is the velocity the
+drone should have, and an inner loop turns the velocity error into an acceleration:
+
+    v_ref = v_d + v_max tanh(K |e| / v_max) e / |e|
+    a     = k_v (v_ref - v),   |a| <= a_max
+
+The inner loop has to be faster than the outer one (k_v well above K) for the velocity to follow
+v_ref closely, so the outer loop still sees p' ~ v_ref.
+
+In:  odom, formation_target, mavros/state.  Out: formation_error and cmd_vel (Twist) or
+cmd_accel (Accel, angular.z = yaw rate), to command_bridge.
 Commands only when enabled through ~/enable, in GUIDED, armed and above min_altitude.
 """
 import math
@@ -14,7 +25,7 @@ import math
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSDurabilityPolicy, QoSProfile, qos_profile_sensor_data
-from geometry_msgs.msg import Twist, Vector3Stamped
+from geometry_msgs.msg import Accel, Twist, Vector3Stamped
 from mavros_msgs.msg import State
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Bool
@@ -29,6 +40,17 @@ def yaw_of(q):
 
 def wrap(angle):
     return math.atan2(math.sin(angle), math.cos(angle))
+
+
+def rotate(q, v):
+    """Vector v rotated by quaternion q: the body-frame odometry twist into the world frame."""
+    u = (q.x, q.y, q.z)
+    t = [2.0 * c for c in (u[1] * v[2] - u[2] * v[1],
+                           u[2] * v[0] - u[0] * v[2],
+                           u[0] * v[1] - u[1] * v[0])]
+    return [v[0] + q.w * t[0] + u[1] * t[2] - u[2] * t[1],
+            v[1] + q.w * t[1] + u[2] * t[0] - u[0] * t[2],
+            v[2] + q.w * t[2] + u[0] * t[1] - u[1] * t[0]]
 
 
 def saturate(vector, k, limit):
@@ -69,15 +91,27 @@ class FormationController(Node):
         self.fence_min = p('fence_min', [-15.0, -15.0, 1.0]).value
         self.fence_max = p('fence_max', [25.0, 15.0, 10.0]).value
         self.frame_id = p('frame_id', 'swarm_origin').value
+        # 'velocity' (cmd_vel) or 'acceleration' (cmd_accel); must match command_bridge's.
+        interface = p('interface', 'velocity').value
+        if interface not in ('velocity', 'acceleration'):
+            raise ValueError(f"interface must be 'velocity' or 'acceleration', not {interface!r}")
+        self.accel_mode = interface == 'acceleration'
+        self.k_v = p('k_v', 2.0).value              # 1/s; inner velocity loop
+        self.a_max_xy = p('a_max_xy', 1.0).value    # m/s^2
+        self.a_max_z = p('a_max_z', 0.5).value
 
-        self.pose = None        # (position[3], yaw, receipt time)
+        self.pose = None        # (position[3], yaw, velocity[3], receipt time)
         self.target = None      # (position[3], velocity[3], yaw, yaw rate, receipt time)
         self.mode, self.armed = '', False
         self.enabled = False
+        self.holding = False    # acceleration mode: the stop for stale data was already sent
         self.integral = [0.0, 0.0, 0.0]
         self.last_tick = None
 
-        self.cmd_pub = self.create_publisher(Twist, 'cmd_vel', 10)
+        if self.accel_mode:
+            self.cmd_pub = self.create_publisher(Accel, 'cmd_accel', 10)
+        else:
+            self.cmd_pub = self.create_publisher(Twist, 'cmd_vel', 10)
         self.error_pub = self.create_publisher(Vector3Stamped, 'formation_error', 10)
         latched = QoSProfile(depth=1, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
         self.active_pub = self.create_publisher(Bool, '~/active', latched)
@@ -89,8 +123,9 @@ class FormationController(Node):
         self.create_service(SetBool, '~/enable', self.on_enable)
         self.create_timer(1.0 / rate_hz, self.tick)
         self.get_logger().info(
-            f'K {self.k} 1/s, v_max {self.v_max_xy}/{self.v_max_z} m/s, ki {self.ki}; '
-            f'disabled until ~/enable')
+            f'K {self.k} 1/s, v_max {self.v_max_xy}/{self.v_max_z} m/s, ki {self.ki}, {interface}'
+            + (f' (k_v {self.k_v} 1/s, a_max {self.a_max_xy}/{self.a_max_z} m/s^2)'
+               if self.accel_mode else '') + '; disabled until ~/enable')
 
     def now(self):
         return self.get_clock().now().nanoseconds * 1e-9
@@ -109,7 +144,8 @@ class FormationController(Node):
             if jump > self.max_pose_jump:
                 self.disable(f'odometry jumped {jump:.2f} m -- the frame changed (odom_relay '
                              f'restarted?); reset the leader before enabling again')
-        self.pose = (position, yaw_of(msg.pose.pose.orientation), self.now())
+        q, t = msg.pose.pose.orientation, msg.twist.twist.linear
+        self.pose = (position, yaw_of(q), rotate(q, [t.x, t.y, t.z]), self.now())
 
     def on_target(self, msg):
         p, v = msg.pose.pose.position, msg.twist.twist.linear
@@ -149,6 +185,7 @@ class FormationController(Node):
             self.get_logger().warn(f'enable refused: {problem}')
             return response
         self.integral = [0.0, 0.0, 0.0]
+        self.holding = False
         self.enabled = True
         self.active_pub.publish(Bool(data=True))
         self.get_logger().info('ENABLED')
@@ -159,9 +196,27 @@ class FormationController(Node):
         if not self.enabled:
             return
         self.enabled = False
-        self.cmd_pub.publish(ZERO)
+        self.stop()
         self.active_pub.publish(Bool(data=False))
         self.get_logger().warn(f'DISABLED: {reason}')
+
+    def stop(self):
+        """Send the last command before going quiet.
+
+        Zero velocity stops a drone, but zero acceleration only stops it from speeding up. So in
+        acceleration mode this brakes against the measured velocity if it is fresh, and the
+        bridge, seeing no newer command, switches to zero velocity after its stale_timeout.
+        """
+        if not self.accel_mode:
+            self.cmd_pub.publish(ZERO)
+            return
+        cmd = Accel()
+        if self.fresh(self.pose):
+            velocity = self.pose[2]
+            a_xy, _ = clamp_norm([-self.k_v * c for c in velocity[:2]], self.a_max_xy)
+            a_z, _ = clamp_norm([-self.k_v * velocity[2]], self.a_max_z)
+            cmd.linear.x, cmd.linear.y, cmd.linear.z = a_xy + a_z
+        self.cmd_pub.publish(cmd)
 
     # -- control loop ----------------------------------------------------------
 
@@ -170,13 +225,17 @@ class FormationController(Node):
         dt = 0.0 if self.last_tick is None else now - self.last_tick
         self.last_tick = now
         if not (self.fresh(self.pose) and self.fresh(self.target)):
-            if self.enabled:
-                self.cmd_pub.publish(ZERO)
-                self.get_logger().warn('odometry or target stale: holding zero velocity',
+            # Repeating a zero acceleration would keep the bridge fresh and the drone coasting,
+            # so acceleration mode sends its stop once and lets the bridge brake.
+            if self.enabled and not (self.accel_mode and self.holding):
+                self.stop()
+                self.holding = True
+                self.get_logger().warn('odometry or target stale: stopping',
                                        throttle_duration_sec=2.0)
             return
+        self.holding = False
 
-        position, yaw, _ = self.pose
+        position, yaw, velocity, _ = self.pose
         goal, v_d, yaw_d, yaw_rate_d, _ = self.target
         goal = [min(hi, max(lo, g)) for g, lo, hi in zip(goal, self.fence_min, self.fence_max)]
         e = [g - x for g, x in zip(goal, position)]
@@ -215,8 +274,16 @@ class FormationController(Node):
                                     min(self.yaw_rate_max, self.k_yaw * yaw_error))
         yaw_rate = max(-self.yaw_rate_max, min(self.yaw_rate_max, yaw_rate))
 
-        cmd = Twist()
-        cmd.linear.x, cmd.linear.y, cmd.linear.z = u
+        if self.accel_mode:
+            # u is now v_ref, the outer loop's velocity; the inner loop chases it.
+            a_xy, _ = clamp_norm([self.k_v * (r - v) for r, v in zip(u[:2], velocity[:2])],
+                                 self.a_max_xy)
+            a_z, _ = clamp_norm([self.k_v * (u[2] - velocity[2])], self.a_max_z)
+            cmd = Accel()
+            cmd.linear.x, cmd.linear.y, cmd.linear.z = a_xy + a_z
+        else:
+            cmd = Twist()
+            cmd.linear.x, cmd.linear.y, cmd.linear.z = u
         cmd.angular.z = yaw_rate
         self.cmd_pub.publish(cmd)
 

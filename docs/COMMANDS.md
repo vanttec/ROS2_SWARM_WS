@@ -105,6 +105,7 @@ Use the [runbook](GAZEBO_RUNBOOK.md#procedure) for the ordered launch commands a
 | `ros2 run swarm_nodes stream_setup` | Request MAVLink messages 24/30/31/32/33 and reapply on reconnect. The SITL launch starts this node at 25 Hz |
 | `ros2 run swarm_nodes odom_relay` | **Publish `/droneN/odom` in the shared `swarm_origin` frame.** Drones must be stationary while offsets resolve |
 | `ros2 run swarm_nodes command_bridge` | **The safety layer.** Clamps every `/droneN/cmd_vel` and watchdogs the stream. Nothing reaches a drone without it |
+| `ros2 run swarm_nodes command_bridge --ros-args -p interface:=acceleration` | Same, but takes `/droneN/cmd_accel` (`geometry_msgs/Accel`) instead. **Use this with the formation controller**, which publishes acceleration by default |
 | `ros2 run swarm_nodes first_flight --ros-args -p confirm:=true -p namespaces:="['drone1']"` | GUIDED → arm → takeoff → hand over → land. **Ctrl-C lands.** Won't arm without `confirm:=true` |
 | `ros2 run swarm_nodes teleop_velocity --ros-args -p drone_id:=drone1` | Keyboard flying. `w/s` east/west, `a/d` south/north, `q/e` down/up, arrows yaw. Needs `command_bridge` |
 | `ros2 run swarm_nodes sequence_player --ros-args -p namespaces:="['drone1']"` | Fly a scripted Twist sequence. Default is a 10 m square that returns to its start |
@@ -121,6 +122,10 @@ Useful parameters:
 ```bash
 # tighter speed limits
 ros2 run swarm_nodes command_bridge --ros-args -p max_xy_speed:=0.5
+
+# acceleration interface with gentler limits; max_xy_speed still applies, the bridge enforces it
+ros2 run swarm_nodes command_bridge --ros-args -p interface:=acceleration \
+    -p max_xy_accel:=0.5 -p max_z_accel:=0.3
 
 # opt in to taking the drone out of GUIDED when commands stop (off by default -- ArduPilot's own
 # GUID_TIMEOUT already holds position autonomously, so this only adds a re-handover barrier)
@@ -146,6 +151,7 @@ ros2 run swarm_nodes odom_relay --ros-args -p publish_global_check:=true
 | `ros2 topic hz /drone1/odom` | Measure rate. Reports `average rate`, `min`, `max`, `std dev` — **`max` is the gap that matters** |
 | `ros2 topic info /drone1/cmd_vel` | Type, publisher and subscriber counts. `Subscription count: 1` proves the bridge is listening |
 | `ros2 topic pub -r 20 /drone1/cmd_vel geometry_msgs/msg/Twist "{linear: {x: 0.5}}"` | Send a velocity by hand |
+| `ros2 topic pub -r 20 /drone1/cmd_accel geometry_msgs/msg/Accel "{linear: {x: 0.3}}"` | Send an acceleration by hand (bridge in `interface:=acceleration`). The drone keeps speeding up until the bridge's speed limit; Ctrl-C and the bridge brakes after 0.5 s |
 | `ros2 topic echo /drone1/cmd_vel geometry_msgs/msg/Twist` | Echo a topic **before** anything publishes, by naming the type |
 | `ros2 node list` / `ros2 service list` | What's running / what can be called |
 | `ros2 interface show mavros_msgs/srv/CommandTOL` | A message or service's fields |

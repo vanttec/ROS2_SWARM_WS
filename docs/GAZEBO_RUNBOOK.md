@@ -228,6 +228,14 @@ read near `(0,0,0)`, check each MAVROS local position and GPS fix before continu
 
 **T4:** Run `ros2 run swarm_nodes command_bridge`. Choose one flight procedure below so only one source commands each drone.
 
+For the formation procedure, run it in the acceleration interface instead, because the formation
+controllers publish `/droneN/cmd_accel` by default. With the plain command above they are never
+heard and the drones just hold:
+
+```bash
+ros2 run swarm_nodes command_bridge --ros-args -p interface:=acceleration
+```
+
 ## Formation and mochila replay
 
 ### Step 6 — launch the experiment and take off

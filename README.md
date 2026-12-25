@@ -7,7 +7,8 @@ RSCL owns the leader–follower formation controller, which already works in sim
 under motion capture. This workspace is the **outdoor replacement for the MOCAP room**. The target
 interface is deliberately small — the formation controller should only ever see
 `/droneN/odom` (`nav_msgs/Odometry`) coming in and `/droneN/cmd_vel` (`geometry_msgs/Twist`) going
-out, with MAVLink, WiFi, RTK and origin math hidden inside this stack.
+out, with MAVLink, WiFi, RTK and origin math hidden inside this stack. A controller may instead
+command acceleration on `/droneN/cmd_accel`; see [Plugging in a controller](#plugging-in-a-controller).
 
 The full specification is in [`RCSL Collab.pdf`](RCSL%20Collab.pdf) in the repo root.
 
@@ -25,8 +26,38 @@ teleop_velocity ─┐
                  ├─> /droneN/cmd_vel ─> command_bridge ─> /droneN/mavros/setpoint_velocity/
 RSCL controller ─┘                      clamp + watchdog      cmd_vel_unstamped
 
+formation_controller ─> /droneN/cmd_accel ─> command_bridge ─> /droneN/mavros/setpoint_raw/local
+                                   (interface:=acceleration)
+
 first_flight:  GUIDED → arm → takeoff → hand over → land   (Ctrl-C lands)
 ```
+
+### Plugging in a controller
+
+The bridge listens to **one** interface at a time, chosen with its `interface` parameter, so two
+controllers can never fight over a drone. Run it with the same interface your controller publishes:
+
+| `interface` | Topic | Message | Meaning |
+| --- | --- | --- | --- |
+| `velocity` (default) | `/droneN/cmd_vel` | `geometry_msgs/Twist` | `linear` m/s, world ENU; `angular.z` yaw rate, rad/s |
+| `acceleration` | `/droneN/cmd_accel` | `geometry_msgs/Accel` | `linear` m/s², world ENU; `angular.z` **yaw rate**, rad/s |
+
+`angular.z` stays a yaw *rate* in acceleration mode because ArduCopter takes a yaw or a yaw rate,
+never an angular acceleration. With acceleration, ArduCopter's GUIDED integrates your command into
+its own velocity and position targets, so the drone behaves as p'' = a.
+
+What a controller has to know in acceleration mode:
+
+- **Zero acceleration does not stop a drone**; it keeps its velocity. To stop, brake against the
+  measured velocity, or stop publishing: after `stale_timeout` (0.5 s) the bridge sends zero
+  velocity and ArduCopter brakes. Never repeat a zero acceleration to "hold".
+- **Stay under the speed limit yourself.** Nothing in ArduCopter limits speed in this mode, so the
+  bridge caps the acceleration along the velocity as the speed nears `max_xy_speed` and brakes
+  past it. That is a safety net, not part of your control loop; a controller that rides it will
+  see its commands trimmed.
+- **Integrators:** when the bridge trims, the drone stops responding to the trimmed part. Integrate
+  only while your own output is unsaturated, as `formation_controller` does, or it winds up.
+- Commands only reach a drone in GUIDED and armed, exactly as with velocity.
 
 ## Hardware
 
@@ -183,9 +214,21 @@ and listens on port 14555.
   (`geometry_msgs/Twist`, world ENU) and forwards it to
   `/droneN/mavros/setpoint_velocity/cmd_vel_unstamped` at a steady 20 Hz.
   Parameters: `namespaces`, `stream_hz` (20), `stale_timeout` (0.5), `max_xy_speed` (1.0),
-  `max_z_speed` (0.5), `max_yaw_rate` (0.5), `hold_mode` (**empty**), `hold_timeout` (2.0).
+  `max_z_speed` (0.5), `max_yaw_rate` (0.5), `hold_mode` (**empty**), `hold_timeout` (2.0),
+  `interface` (`velocity`).
 
-  It rejects NaN/inf, clamps speed, and watchdogs the command stream:
+  With `interface:=acceleration` it subscribes `/droneN/cmd_accel` (`geometry_msgs/Accel`)
+  instead and forwards it to `/droneN/mavros/setpoint_raw/local` with position and velocity
+  masked off ([Plugging in a controller](#plugging-in-a-controller)). Extra parameters:
+  `max_xy_accel` (1.0 m/s²), `max_z_accel` (0.5 m/s²) and `speed_limit_gain` (2.0 1/s). It reads
+  `mavros/local_position/velocity_local` and allows at most `speed_limit_gain · (max_xy_speed −
+  speed)` of acceleration along the velocity: untouched far below the limit, nothing at it, a
+  brake past it. Cutting only at the limit overshot it by ~20 % in SITL; this holds a 1.0 m/s
+  limit to 1.01 m/s at 0.5 m/s² and 1.05 m/s at 1.0 m/s². Without a fresh velocity reading it
+  cannot limit speed, so it sends zero velocity instead.
+
+  It rejects NaN/inf, clamps speed, and watchdogs the command stream (in acceleration mode too:
+  the stale action is still zero *velocity*):
 
   | Since last command | Action |
   | ------------------ | ------ |

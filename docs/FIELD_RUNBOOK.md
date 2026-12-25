@@ -528,6 +528,19 @@ controller be connected to `/droneN/odom` and `/droneN/cmd_vel`.
 
 Use a fresh sortie after the Stage 5 landing. Start with the four aircraft on their measured marks, the field MAVROS launch in T1, RTCM corrections in T2, the shared-frame relay in T3, and `command_bridge` in T4. Keep the dashboard and RC safety pilots in place. Stop the previous sortie’s `first_flight`, teleop and sequence player before using the formation panel. In this sortie **LAND ALL** in the panel commands landing; closing the panel does not.
 
+The formation controllers publish acceleration (`/droneN/cmd_accel`) by default, so restart T4 in
+the matching interface before taking off. The plain bridge from earlier stages never hears them,
+and the drones just hold:
+
+```bash
+ros2 run swarm_nodes command_bridge --ros-args -p interface:=acceleration
+```
+
+**Not yet flown outdoors.** The acceleration interface is verified only in SITL (ArduCopter
+4.7.2, four X500 V2). On its first sortie, enable one drone first and watch that it holds its
+target before enabling the rest. To fly this stage on velocity instead, set
+`interface: velocity` for the controllers in `formation.yaml` and keep the plain bridge.
+
 Choose the leader source **on the ground, before starting T3 in Stage 3**. Both sources publish the same topic. Use one publisher for the flight and keep the same shared origin until landing.
 
 ### A. Live mochila RTK
