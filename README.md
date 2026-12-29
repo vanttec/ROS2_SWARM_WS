@@ -15,7 +15,9 @@ The full specification is in [`RCSL Collab.pdf`](RCSL%20Collab.pdf) in the repo 
 **Flying it:** [`docs/FIELD_RUNBOOK.md`](docs/FIELD_RUNBOOK.md) is the procedure for a test day —
 bring-up order, go/no-go at each stage, abort paths, and a troubleshooting table of failures we
 have actually hit. [`docs/GAZEBO_RUNBOOK.md`](docs/GAZEBO_RUNBOOK.md) rehearses the same stack
-against four simulated drones first, where mistakes are free.
+against four simulated drones first, where mistakes are free. On the `formation_controller`
+branch the formation flies the acceleration interface, which adds a few steps to both:
+[`docs/ACCELERATION_HANDBOOK.md`](docs/ACCELERATION_HANDBOOK.md).
 [`docs/COMMANDS.md`](docs/COMMANDS.md) is the reference for every command, with what each one is
 for.
 
@@ -45,14 +47,16 @@ controllers can never fight over a drone. Run it with the same interface your co
 `angular.z` stays a yaw *rate* in acceleration mode because ArduCopter takes a yaw or a yaw rate,
 never an angular acceleration.
 
-**What ArduCopter does with the acceleration depends on `GUID_OPTIONS`** (`guided_options` in the
-bridge, which checks each drone's value through MAVROS and ignores a drone that differs):
+**What ArduCopter does with the acceleration depends on `GUID_OPTIONS`.** The bridge expects 48
+with acceleration and 0 with velocity (`guided_options` overrides it), reads each drone's value
+through MAVROS every 2 s and ignores a drone that differs. Steps:
+[`docs/ACCELERATION_HANDBOOK.md`](docs/ACCELERATION_HANDBOOK.md).
 
-- **0 (default):** it integrates your command into velocity and position targets of its own and
+- **0 (ArduCopter's default):** it integrates your command into velocity and position targets of its own and
   keeps correcting the drone towards them, on top of your command. A controller that closes its
   own velocity or position loop gets a second, hidden one: measured in SITL, a 1 m/s² pulse
   overshoots its velocity by ~35 % and sinks back.
-- **48 (bits 4 and 5):** in xy it applies your command and nothing else, p'' = a (still jerk-limited
+- **48 (bits 4 and 5), what acceleration expects:** in xy it applies your command and nothing else, p'' = a (still jerk-limited
   at `PSC_NE_JERK`, 5 m/s³; z keeps its own loop). Use this for a controller that closes position
   and velocity itself. It also makes ArduCopter **ignore velocity targets in xy**, so the velocity
   interface refuses it. Set it before arming, e.g. `ros2 param set /drone1/mavros/param
@@ -227,9 +231,10 @@ and listens on port 14555.
   `/droneN/mavros/setpoint_velocity/cmd_vel_unstamped` at a steady 20 Hz.
   Parameters: `namespaces`, `stream_hz` (20), `stale_timeout` (0.5), `max_xy_speed` (1.0),
   `max_z_speed` (0.5), `max_yaw_rate` (0.5), `hold_mode` (**empty**), `hold_timeout` (2.0),
-  `interface` (`velocity`), `guided_options` (0). Run it with `--params-file` on the experiment's
-  yaml (`formation.yaml`, plus `basalt.yaml` for Noe's controller) so its interface and limits
-  match the controllers'.
+  `interface` (`velocity`), `guided_options` (−1: 48 for acceleration, 0 for velocity). For the
+  formation start it with `ros2 launch swarm_formation bridge.launch.py` (`basalt:=true` for Noe's
+  controller), which loads the experiment's yaml so its interface and limits match the
+  controllers'.
 
   With `interface:=acceleration` it subscribes `/droneN/cmd_accel` (`geometry_msgs/Accel`)
   instead and forwards it to `/droneN/mavros/setpoint_raw/local` with position and velocity

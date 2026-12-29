@@ -528,19 +528,24 @@ controller be connected to `/droneN/odom` and `/droneN/cmd_vel`.
 
 Use a fresh sortie after the Stage 5 landing. Start with the four aircraft on their measured marks, the field MAVROS launch in T1, RTCM corrections in T2, the shared-frame relay in T3, and `command_bridge` in T4. Keep the dashboard and RC safety pilots in place. Stop the previous sortie’s `first_flight`, teleop and sequence player before using the formation panel. In this sortie **LAND ALL** in the panel commands landing; closing the panel does not.
 
-The formation controllers publish acceleration (`/droneN/cmd_accel`) by default, so restart T4 on
-the same parameter file before taking off. The plain bridge from earlier stages never hears them,
-and the drones just hold:
+> [!IMPORTANT]
+> **Acceleration interface (the default on `formation_controller`).** Before arming, set every
+> drone to `GUID_OPTIONS` 48, and set it back to 0 when done. Steps A–D are in
+> [ACCELERATION_HANDBOOK.md](ACCELERATION_HANDBOOK.md). **On `main` (velocity) skip this box.**
+
+Restart T4 with the bridge on `formation.yaml`, so it listens to the interface the controllers
+publish and takes their limits. The plain bridge from earlier stages never hears them, and the
+drones just hold:
 
 ```bash
-ros2 run swarm_nodes command_bridge --ros-args --params-file \
-    $(ros2 pkg prefix swarm_formation)/share/swarm_formation/config/formation.yaml
+ros2 launch swarm_formation bridge.launch.py
 ```
 
 **Not yet flown outdoors.** The acceleration interface is verified only in SITL (ArduCopter
 4.7.2, four X500 V2). On its first sortie, enable one drone first and watch that it holds its
 target before enabling the rest. To fly this stage on velocity instead, set
-`interface: velocity` in the shared section of `formation.yaml`; the bridge follows it.
+`interface: velocity` in the shared section of `formation.yaml` (and the drones to `GUID_OPTIONS`
+0); the bridge follows it.
 `main` keeps the velocity-only version as the known-good fallback.
 
 Choose the leader source **on the ground, before starting T3 in Stage 3**. Both sources publish the same topic. Use one publisher for the flight and keep the same shared origin until landing.

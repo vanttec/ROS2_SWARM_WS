@@ -105,8 +105,9 @@ Use the [runbook](GAZEBO_RUNBOOK.md#procedure) for the ordered launch commands a
 | `ros2 run swarm_nodes stream_setup` | Request MAVLink messages 24/30/31/32/33 and reapply on reconnect. The SITL launch starts this node at 25 Hz |
 | `ros2 run swarm_nodes odom_relay` | **Publish `/droneN/odom` in the shared `swarm_origin` frame.** Drones must be stationary while offsets resolve |
 | `ros2 run swarm_nodes command_bridge` | **The safety layer.** Clamps every `/droneN/cmd_vel` and watchdogs the stream. Nothing reaches a drone without it |
-| `ros2 run swarm_nodes command_bridge --ros-args --params-file $(ros2 pkg prefix swarm_formation)/share/swarm_formation/config/formation.yaml` | Same, with the formation experiment's interface (`acceleration`) and limits. **Use this with the formation controller**, so the bridge and the controllers read one `interface` line |
-| `... --params-file .../formation.yaml --params-file .../basalt.yaml` | For Noe's Basalt controller (`basalt.launch.py`): his saturation limits and `guided_options` 48 |
+| `ros2 launch swarm_formation bridge.launch.py` | Same, on `formation.yaml`: the formation's interface (`acceleration` on this branch) and limits. **Use this with the formation controller**, so the bridge and the controllers read one `interface` line. Acceleration needs `GUID_OPTIONS` 48 ([handbook](ACCELERATION_HANDBOOK.md)) |
+| `ros2 launch swarm_formation bridge.launch.py basalt:=true` | For Noe's Basalt controller (`basalt.launch.py`): adds `basalt.yaml`, his saturation limits |
+| `for i in 1 2 3 4; do ros2 param set /drone$i/mavros/param GUID_OPTIONS 48; done` | Before arming, for the acceleration interface. **Set back to 0** for velocity or `main` |
 | `ros2 run swarm_nodes first_flight --ros-args -p confirm:=true -p namespaces:="['drone1']"` | GUIDED → arm → takeoff → hand over → land. **Ctrl-C lands.** Won't arm without `confirm:=true` |
 | `ros2 run swarm_nodes teleop_velocity --ros-args -p drone_id:=drone1` | Keyboard flying. `w/s` east/west, `a/d` south/north, `q/e` down/up, arrows yaw. Needs `command_bridge` |
 | `ros2 run swarm_nodes sequence_player --ros-args -p namespaces:="['drone1']"` | Fly a scripted Twist sequence. Default is a 10 m square that returns to its start |

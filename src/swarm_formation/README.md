@@ -67,7 +67,8 @@ ArduCopter 4.7.2 SITL**: after a 109° leader turn, all four drones' yaw matched
 ## Acceleration interface: a cascade
 
 `formation.yaml` sets `interface: acceleration` in its shared section, and `command_bridge` runs
-on the same file (`--params-file`), so both sides always agree. Each drone is then a double
+on the same file (`bridge.launch.py`), so both sides always agree. The steps that differ from
+velocity are in [`docs/ACCELERATION_HANDBOOK.md`](../../docs/ACCELERATION_HANDBOOK.md). Each drone is then a double
 integrator, **p̈ = a**. The law above stays, as the **outer loop**: its output is no longer sent,
 it is the velocity the drone should have. An **inner loop** turns the velocity error into an
 acceleration:
@@ -86,17 +87,18 @@ held at v_max only the part of the target's acceleration that *turns* v_ref pass
 outruns the drone (a 3 m change in 1 s asks for 4.5 m/s) must not brake it with its own
 deceleration while the drone is still far behind. That braking was the rebound in such changes.
 
-**v_g depends on ArduCopter's `GUID_OPTIONS`** (`guided_options` in the yaml, shared with the
-bridge):
+**v_g depends on ArduCopter's `GUID_OPTIONS`.** Acceleration expects **48** on every drone and
+velocity 0; `guided_options` in the yaml overrides that, which is only useful to fly acceleration on
+drones left at 0:
 
-- **0, the default.** ArduCopter does not just apply the acceleration: it integrates it into a
+- **0.** ArduCopter does not just apply the acceleration: it integrates it into a
   velocity and a position of its own and keeps correcting the drone towards them. Measured
   open-loop: a 1 m/s² pulse overshoots its velocity by ~35 % and then sinks back. Closing on the
   measured velocity v corrected the drone's lag a second time on top of ArduCopter (two jolts per
   manoeuvre, the drone reaching 1.7 m/s² on a 1.0 command). So v_g is a model of ArduCopter's own
   velocity: v_g' = a, from the measured velocity at enable. `k_g` can pull it back towards v,
   off by default because it brings part of the double correction back.
-- **48** (bits 4 and 5). ArduCopter keeps no velocity or position of its own in xy and applies the
+- **48** (bits 4 and 5), acceleration's default. ArduCopter keeps no velocity or position of its own in xy and applies the
   acceleration as asked: the same pulse lands on its velocity and stays there. v_g is then just v
   in xy. ArduCopter still limits the jerk (`PSC_NE_JERK`, 5 m/s³), so fast reversals arrive
   smoothed, and z keeps its own loop (there is no option for z). Bit 5 also makes ArduCopter
@@ -213,13 +215,14 @@ as a backstop.
 
 Follow the [Gazebo runbook](../../docs/GAZEBO_RUNBOOK.md) for setup and the [formation and mochila replay procedure](../../docs/GAZEBO_RUNBOOK.md#formation-and-mochila-replay) for panel operation. The launch starts the leader, one controller per drone, the panel and, with `use_sim_time:=true`, the Gazebo clock relay. Gazebo supplies the clock during bag playback.
 
-The controllers publish acceleration by default (`interface: acceleration` in `formation.yaml`).
-Start the bridge on the same file, so it listens to that interface and takes the matching limits
-(`command_bridge` section: `max_xy_speed` 1.5 for `v_max_xy`, `max_xy_accel` 1.5 for `a_max_xy`):
+The controllers publish acceleration by default (`interface: acceleration` in `formation.yaml`),
+which needs `GUID_OPTIONS` 48 on the drones before arming: follow
+[`docs/ACCELERATION_HANDBOOK.md`](../../docs/ACCELERATION_HANDBOOK.md). Start the bridge on the
+same file, so it listens to that interface and takes the matching limits (`command_bridge` section:
+`max_xy_speed` 1.5 for `v_max_xy`, `max_xy_accel` 1.5 for `a_max_xy`):
 
 ```bash
-ros2 run swarm_nodes command_bridge --ros-args --params-file \
-    $(ros2 pkg prefix swarm_formation)/share/swarm_formation/config/formation.yaml
+ros2 launch swarm_formation bridge.launch.py
 ```
 
 To analyze a flight, set `record:=true` on the formation launch. After stopping the recorder, supply the recorded output directory to `plot_errors`:
@@ -237,7 +240,7 @@ Set `experiment_bag` to the recording from that launch. The mochila input bag co
 | `k` (1/s) | the error dies faster (time constant 1/k), but the outer loop gets closer to ArduCopter's own velocity-loop bandwidth, where the integrator model stops holding. Only 0.8 has been tested; raise in small steps | 0.8 |
 | `v_max_xy`, `v_max_z` | large errors close faster; the cap on the whole command. Keep them at or below `command_bridge`'s limits (`max_xy_speed`, `max_z_speed`), which clamp anyway | 1.5 / 0.5 |
 | `interface` (shared) | `velocity` sends `cmd_vel` as before; `acceleration` runs the cascade and sends `cmd_accel`. The bridge reads the same line | `acceleration` (yaml) |
-| `guided_options` (shared) | the drones' `GUID_OPTIONS`, not a gain: 0 or 48 (see above). Set the drones to it before arming; the bridge ignores a drone that differs | 0 |
+| `guided_options` (shared) | not a gain: overrides the `GUID_OPTIONS` the drones must have (−1: the interface's own, 48 or 0). Set 0 only to fly acceleration on drones left at 0 | −1 |
 | `k_v` (1/s) | velocity follows v_ref more tightly, so the error ball shrinks; too high and it hits `a_max` constantly and starts to chatter. Keep it well above `k` | 2.0 |
 | `k_g` (1/s) | with `guided_options` 0, v_g drifts less from the measured velocity, at the cost of more oscillation after the leader starts or stops | 0 |
 | `a_max_xy`, `a_max_z` (m/s²) | large velocity errors close faster. Keep them at or below `command_bridge`'s `max_xy_accel` / `max_z_accel` | 1.5 / 0.5 |
@@ -295,7 +298,7 @@ What is adapted on our side, and why:
 | Its topics are absolute (`/control_1/...`, `/model/x500_1/odometry`) | remapped into `/droneN/basalt/...` per copy (launch) |
 | It subscribes reliable; our `odom` and `formation_target` are best effort | the adapter republishes them as reliable `basalt/odom`, `basalt/reference` |
 | It outputs motor speeds | ignored; the adapter takes `control_force` and sends **a = (−F_x, −F_y, F_z) / m** to `cmd_accel`. The xy minus is its attitude convention: for a target 1 m east it reports F_x = −2.5 N and tilts towards +x (checked offline and in flight) |
-| It closes position and velocity itself, as if p̈ = a | `guided_options: 48` (`basalt.yaml`): ArduCopter adds no loops of its own in xy |
+| It closes position and velocity itself, as if p̈ = a | acceleration with `GUID_OPTIONS` 48: ArduCopter adds no loops of its own in xy |
 | It saturates at 2.5 m/s² per axis, 1.0 in z, with an adaptive gain | the bridge's limits sit just above (3.6 / 1.1), so it never trims what the sliding mode asks for; the leader is slowed (0.3 m/s, 0.1 rad/s) so targets stay under the bridge's 1 m/s |
 | It streams all the time, and aims for z = 2 m before its first reference | the adapter forwards only after `~/enable`, in GUIDED, armed, above `min_altitude`, with fresh odometry, target and force; disables on a mode change or a pose jump; stops on stale data (as `formation_controller`) |
 | Yaw is its motor-level attitude loop | yaw rate towards the target's yaw, as in `formation_controller` |
@@ -308,18 +311,17 @@ for SITL its `control.cpp` can also be built on its own in a small package (`bas
 whichever package provides `control_node`). Build it in its own workspace and source it before the
 launch.
 
-**Running it in SITL.** As in [Running it in SITL](#running-it-in-sitl), but before arming set every
-drone to `GUID_OPTIONS` 48, start the bridge on both files, and launch `basalt.launch.py`:
+**Running it in SITL.** As in [Running it in SITL](#running-it-in-sitl) and the
+[acceleration handbook](../../docs/ACCELERATION_HANDBOOK.md#noes-basalt-controller): every drone at
+`GUID_OPTIONS` 48 before arming, then the bridge with his limits and `basalt.launch.py`:
 
 ```bash
 for i in 1 2 3 4; do ros2 param set /drone$i/mavros/param GUID_OPTIONS 48; done
-CFG=$(ros2 pkg prefix swarm_formation)/share/swarm_formation/config
-ros2 run swarm_nodes command_bridge --ros-args --params-file $CFG/formation.yaml --params-file $CFG/basalt.yaml
+ros2 launch swarm_formation bridge.launch.py basalt:=true
 ros2 launch swarm_formation basalt.launch.py use_sim_time:=true
 ```
 
-`GUID_OPTIONS` stays in each drone's EEPROM: set it back to 0 before flying `formation_controller`
-on the default `formation.yaml`, or the bridge ignores those drones.
+`GUID_OPTIONS` stays in each drone's EEPROM: set it back to 0 before flying velocity or `main`.
 
 **Measured in SITL** (four drones, line at 3 m, leader limits from `basalt.yaml`), max `|e|` over
 the four drones:

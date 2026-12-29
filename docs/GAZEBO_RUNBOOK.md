@@ -228,13 +228,17 @@ read near `(0,0,0)`, check each MAVROS local position and GPS fix before continu
 
 **T4:** Run `ros2 run swarm_nodes command_bridge`. Choose one flight procedure below so only one source commands each drone.
 
-For the formation procedure, run it on `formation.yaml` instead, so it listens to the interface
-the controllers publish (`acceleration` by default) and takes their limits. With the plain command
-above they are never heard and the drones just hold:
+> [!IMPORTANT]
+> **Acceleration interface (the default on `formation_controller`).** Before arming, set every
+> drone to `GUID_OPTIONS` 48, and set it back to 0 when done. Steps A–D are in
+> [ACCELERATION_HANDBOOK.md](ACCELERATION_HANDBOOK.md). **On `main` (velocity) skip this box.**
+
+For the formation procedure, start the bridge on `formation.yaml` instead, so it listens to the
+interface the controllers publish and takes their limits. With the plain command above they are
+never heard and the drones just hold:
 
 ```bash
-ros2 run swarm_nodes command_bridge --ros-args --params-file \
-    $(ros2 pkg prefix swarm_formation)/share/swarm_formation/config/formation.yaml
+ros2 launch swarm_formation bridge.launch.py
 ```
 
 ## Formation and mochila replay
