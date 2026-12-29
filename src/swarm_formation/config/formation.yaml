@@ -10,7 +10,7 @@
     fence_min: [-15.0, -15.0, 1.0]
     fence_max: [25.0, 15.0, 10.0]
     # velocity | acceleration. Each needs the drones' GUID_OPTIONS set before arming: velocity 0,
-    # acceleration 48 (docs/ACCELERATION_HANDBOOK.md); the bridge ignores a drone that differs.
+    # acceleration 48 (docs/*_RUNBOOK_ACCELERATION.md); the bridge ignores a drone that differs.
     interface: acceleration
 
 formation_leader:

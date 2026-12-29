@@ -1,7 +1,7 @@
 """Formation experiment: virtual leader, four controllers and the panel.
 
 Brings up only this experiment. MAVROS, odom_relay and command_bridge run as they always do
-(docs/GAZEBO_RUNBOOK.md or docs/FIELD_RUNBOOK.md):
+(docs/GAZEBO_RUNBOOK_*.md or docs/FIELD_RUNBOOK_*.md, one per interface):
 
     ros2 launch swarm_formation formation.launch.py                     # field
     ros2 launch swarm_formation formation.launch.py use_sim_time:=true  # SITL + Gazebo

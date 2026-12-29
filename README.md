@@ -12,12 +12,16 @@ command acceleration on `/droneN/cmd_accel`; see [Plugging in a controller](#plu
 
 The full specification is in [`RCSL Collab.pdf`](RCSL%20Collab.pdf) in the repo root.
 
-**Flying it:** [`docs/FIELD_RUNBOOK.md`](docs/FIELD_RUNBOOK.md) is the procedure for a test day —
-bring-up order, go/no-go at each stage, abort paths, and a troubleshooting table of failures we
-have actually hit. [`docs/GAZEBO_RUNBOOK.md`](docs/GAZEBO_RUNBOOK.md) rehearses the same stack
-against four simulated drones first, where mistakes are free. On the `formation_controller`
-branch the formation flies the acceleration interface, which adds a few steps to both:
-[`docs/ACCELERATION_HANDBOOK.md`](docs/ACCELERATION_HANDBOOK.md).
+**Flying it:** there is one runbook per interface, and each ends with the topics an external
+controller uses.
+
+| | Velocity (`cmd_vel`, `GUID_OPTIONS` 0) | Acceleration (`cmd_accel`, `GUID_OPTIONS` 48) |
+| --- | --- | --- |
+| **Field**: bring-up order, go/no-go at each stage, abort paths, troubleshooting | [`FIELD_RUNBOOK_VELOCITY.md`](docs/FIELD_RUNBOOK_VELOCITY.md) | [`FIELD_RUNBOOK_ACCELERATION.md`](docs/FIELD_RUNBOOK_ACCELERATION.md) |
+| **Gazebo**: the same stack against four simulated drones, where mistakes are free | [`GAZEBO_RUNBOOK_VELOCITY.md`](docs/GAZEBO_RUNBOOK_VELOCITY.md) | [`GAZEBO_RUNBOOK_ACCELERATION.md`](docs/GAZEBO_RUNBOOK_ACCELERATION.md) |
+
+On this branch (`formation_controller`) the formation defaults to acceleration; `main` is velocity
+only. Noe's Basalt controller is in the acceleration runbooks.
 [`docs/COMMANDS.md`](docs/COMMANDS.md) is the reference for every command, with what each one is
 for.
 
@@ -50,7 +54,7 @@ never an angular acceleration.
 **What ArduCopter does with the acceleration depends on `GUID_OPTIONS`.** The bridge expects 48
 with acceleration and 0 with velocity (`guided_options` overrides it), reads each drone's value
 through MAVROS every 2 s and ignores a drone that differs. Steps:
-[`docs/ACCELERATION_HANDBOOK.md`](docs/ACCELERATION_HANDBOOK.md).
+[`docs/GAZEBO_RUNBOOK_ACCELERATION.md`](docs/GAZEBO_RUNBOOK_ACCELERATION.md).
 
 - **0 (ArduCopter's default):** it integrates your command into velocity and position targets of its own and
   keeps correcting the drone towards them, on top of your command. A controller that closes its
@@ -352,7 +356,7 @@ publishes its sensor topics with.
 
 ## Simulation (ArduPilot SITL + Gazebo)
 
-The [Gazebo runbook](docs/GAZEBO_RUNBOOK.md) takes the team from a clean workspace build through four X500s in SITL, shared-frame odometry, panel takeoff, formation control and recorded mochila playback. It also covers the manual flight rehearsal and shutdown.
+The [Gazebo runbook](docs/GAZEBO_RUNBOOK_VELOCITY.md) takes the team from a clean workspace build through four X500s in SITL, shared-frame odometry, panel takeoff, formation control and recorded mochila playback. It also covers the manual flight rehearsal and shutdown.
 
 ### The X500 V2 model
 

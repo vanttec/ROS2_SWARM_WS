@@ -1,9 +1,10 @@
 # Command reference
 
 Every command used to build, simulate, fly and debug this stack, with what each one is for. For the
-*order* to run things in on a test day, see [`FIELD_RUNBOOK.md`](FIELD_RUNBOOK.md).
+*order* to run things in on a test day, see [`FIELD_RUNBOOK_VELOCITY.md`](FIELD_RUNBOOK_VELOCITY.md)
+or [`FIELD_RUNBOOK_ACCELERATION.md`](FIELD_RUNBOOK_ACCELERATION.md).
 
-For the simulation sequence, see the [Gazebo runbook](GAZEBO_RUNBOOK.md). Run ROS commands from the workspace root in the Humble environment. SITL can also run on a host that shares the container network.
+For the simulation sequence, see the Gazebo runbook, [velocity](GAZEBO_RUNBOOK_VELOCITY.md) or [acceleration](GAZEBO_RUNBOOK_ACCELERATION.md). Run ROS commands from the workspace root in the Humble environment. SITL can also run on a host that shares the container network.
 
 ---
 
@@ -43,7 +44,7 @@ For the simulation sequence, see the [Gazebo runbook](GAZEBO_RUNBOOK.md). Run RO
 
 ## Simulation
 
-Use the [runbook](GAZEBO_RUNBOOK.md#procedure) for the ordered launch commands and the expected readiness checks.
+Use the [runbook](GAZEBO_RUNBOOK_VELOCITY.md#procedure) for the ordered launch commands and the expected readiness checks.
 
 | Command | Purpose |
 | --- | --- |
@@ -105,7 +106,7 @@ Use the [runbook](GAZEBO_RUNBOOK.md#procedure) for the ordered launch commands a
 | `ros2 run swarm_nodes stream_setup` | Request MAVLink messages 24/30/31/32/33 and reapply on reconnect. The SITL launch starts this node at 25 Hz |
 | `ros2 run swarm_nodes odom_relay` | **Publish `/droneN/odom` in the shared `swarm_origin` frame.** Drones must be stationary while offsets resolve |
 | `ros2 run swarm_nodes command_bridge` | **The safety layer.** Clamps every `/droneN/cmd_vel` and watchdogs the stream. Nothing reaches a drone without it |
-| `ros2 launch swarm_formation bridge.launch.py` | Same, on `formation.yaml`: the formation's interface (`acceleration` on this branch) and limits. **Use this with the formation controller**, so the bridge and the controllers read one `interface` line. Acceleration needs `GUID_OPTIONS` 48 ([handbook](ACCELERATION_HANDBOOK.md)) |
+| `ros2 launch swarm_formation bridge.launch.py` | Same, on `formation.yaml`: the formation's interface (`acceleration` on this branch) and limits. **Use this with the formation controller**, so the bridge and the controllers read one `interface` line. Acceleration needs `GUID_OPTIONS` 48 ([runbook](GAZEBO_RUNBOOK_ACCELERATION.md)) |
 | `ros2 launch swarm_formation bridge.launch.py basalt:=true` | For Noe's Basalt controller (`basalt.launch.py`): adds `basalt.yaml`, his saturation limits |
 | `for i in 1 2 3 4; do ros2 param set /drone$i/mavros/param GUID_OPTIONS 48; done` | Before arming, for the acceleration interface. **Set back to 0** for velocity or `main` |
 | `ros2 run swarm_nodes first_flight --ros-args -p confirm:=true -p namespaces:="['drone1']"` | GUIDED → arm → takeoff → hand over → land. **Ctrl-C lands.** Won't arm without `confirm:=true` |

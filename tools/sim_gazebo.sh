@@ -47,7 +47,7 @@ export GZ_SIM_SYSTEM_PLUGIN_PATH="$HOME/gz_ws/src/ardupilot_gazebo/build:${GZ_SI
 export GZ_SIM_RESOURCE_PATH="$MODELS:$SHARE/gazebo/worlds:${GZ_SIM_RESOURCE_PATH:-}"
 
 if [ ! -f "$HOME/gz_ws/src/ardupilot_gazebo/build/libArduPilotPlugin.so" ]; then
-  echo "libArduPilotPlugin.so missing -- build ardupilot_gazebo first (see docs/GAZEBO_RUNBOOK.md)" >&2
+  echo "libArduPilotPlugin.so missing -- build ardupilot_gazebo first (see docs/GAZEBO_RUNBOOK_VELOCITY.md)" >&2
   exit 1
 fi
 

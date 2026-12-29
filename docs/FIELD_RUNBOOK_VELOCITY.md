@@ -1,4 +1,12 @@
-# Field Runbook — SWARM outdoor test
+# Field Runbook (velocity) — SWARM outdoor test
+
+> [!NOTE]
+> **Velocity interface:** controllers publish `/droneN/cmd_vel`, the drones run `GUID_OPTIONS` 0.
+> For the acceleration interface use
+> [`FIELD_RUNBOOK_ACCELERATION.md`](FIELD_RUNBOOK_ACCELERATION.md). On this branch
+> (`formation_controller`) the formation defaults to acceleration, so Stage 6 switches it to
+> velocity first. The topics for an external controller are at the end:
+> [Interface for an external controller](#interface-for-an-external-controller-velocity).
 
 Procedure for a flight test with the X500 V2 swarm. Every stage ends in a **go / no-go**: if it
 fails, stop there rather than pressing on. Node descriptions are in the [README](../README.md),
@@ -7,7 +15,7 @@ you should see.
 
 **Read [Emergencies](#emergencies) before the first flight of the day, not during one.**
 
-For the simulated rehearsal, use the [Gazebo runbook](GAZEBO_RUNBOOK.md). For this field procedure, open each terminal in the workspace root and enter the container:
+For the simulated rehearsal, use the [Gazebo runbook](GAZEBO_RUNBOOK_VELOCITY.md). For this field procedure, open each terminal in the workspace root and enter the container:
 
 ```bash
 distrobox enter humble
@@ -185,10 +193,15 @@ PAPOI:  24.8 Hz, max gap  112 ms | TRINEO:  25.0 Hz, max gap   48 ms | BISUU: ..
 ros2 run swarm_nodes command_bridge
 ```
 ```
-[INFO] [command_bridge]: bridging 4 drones at 20 Hz | limits 1.0 m/s xy, 0.5 m/s z,
-0.5 rad/s yaw | zero velocity after 0.5s, then hold in GUIDED (ArduPilot's GUID_TIMEOUT
-is the backstop)
+[INFO] [command_bridge]: bridging 4 drones at 20 Hz, velocity interface | limits 1.0 m/s xy,
+0.5 m/s z, 0.5 rad/s yaw | expects GUID_OPTIONS 0 | zero velocity after 0.5s, then hold in
+GUIDED (ArduPilot's GUID_TIMEOUT is the backstop)
+[INFO] [command_bridge]: drone1: GUID_OPTIONS 0 as expected          (then drone2, 3, 4)
 ```
+
+A line ending in `IGNORED` instead names a drone left at 48 by an acceleration session; the
+bridge drops its commands, so the check below would read zeros. Set it back (Stage 6 has the
+command) and the bridge picks it up within 2 s.
 
 **T9:**
 ```bash
@@ -528,25 +541,28 @@ controller be connected to `/droneN/odom` and `/droneN/cmd_vel`.
 
 Use a fresh sortie after the Stage 5 landing. Start with the four aircraft on their measured marks, the field MAVROS launch in T1, RTCM corrections in T2, the shared-frame relay in T3, and `command_bridge` in T4. Keep the dashboard and RC safety pilots in place. Stop the previous sortie’s `first_flight`, teleop and sequence player before using the formation panel. In this sortie **LAND ALL** in the panel commands landing; closing the panel does not.
 
-> [!IMPORTANT]
-> **Acceleration interface (the default on `formation_controller`).** Before arming, set every
-> drone to `GUID_OPTIONS` 48, and set it back to 0 when done. Steps A–D are in
-> [ACCELERATION_HANDBOOK.md](ACCELERATION_HANDBOOK.md). **On `main` (velocity) skip this box.**
+On this branch `formation.yaml` selects acceleration, so set it to velocity once, in its shared
+section, and rebuild (on the ground, before the field day if you can):
 
-Restart T4 with the bridge on `formation.yaml`, so it listens to the interface the controllers
-publish and takes their limits. The plain bridge from earlier stages never hears them, and the
-drones just hold:
+```yaml
+    interface: velocity
+```
+
+```bash
+colcon build --packages-select swarm_formation && source install/setup.bash
+```
+
+Restart T4 with the bridge on `formation.yaml`, so it takes the controllers' interface and
+limits:
 
 ```bash
 ros2 launch swarm_formation bridge.launch.py
 ```
 
-**Not yet flown outdoors.** The acceleration interface is verified only in SITL (ArduCopter
-4.7.2, four X500 V2). On its first sortie, enable one drone first and watch that it holds its
-target before enabling the rest. To fly this stage on velocity instead, set
-`interface: velocity` in the shared section of `formation.yaml` (and the drones to `GUID_OPTIONS`
-0); the bridge follows it.
-`main` keeps the velocity-only version as the known-good fallback.
+**Go / no-go:** four lines `droneN: GUID_OPTIONS 0 as expected`. A line ending in `IGNORED` names
+a drone left at 48 by an acceleration session: it would ignore velocity in xy. Set every drone
+back with `for i in 1 2 3 4; do ros2 param set /drone$i/mavros/param GUID_OPTIONS 0; done`; the
+bridge picks it up within 2 s. `main` keeps the velocity-only version as the known-good fallback.
 
 Choose the leader source **on the ground, before starting T3 in Stage 3**. Both sources publish the same topic. Use one publisher for the flight and keep the same shared origin until landing.
 
@@ -620,7 +636,7 @@ Confirm the bag contains `/mochila_rtk/odom` of type `nav_msgs/msg/Odometry`. Re
 6. Press **FOLLOW MOCHILA** while samples are arriving and confirm **source: MOCHILA**. The virtual leader tracks the mochila’s x, y and yaw; vertical motion stays under operator control. To change shape, select **line**, **square** or **triangle**, set spacing and transition time, then press **APPLY FORMATION**. Check the panel response and each follower’s error before another change.
 7. Select **MANUAL** before stopping playback or changing sources. If input goes stale, the leader decelerates and the panel shows **MOCHILA (no data, holding)**; fresh samples can resume following. Select **MANUAL** to end that behavior. To finish, press **LAND ALL**, confirm all four landed and disarmed, then stop the recorder and launch processes. For loss of control, follow [Emergencies](#emergencies).
 
-Four-drone takeoff, formation enable and mochila replay have been observed in SITL. Record outdoor results separately. [Gazebo rehearsal](GAZEBO_RUNBOOK.md#formation-and-mochila-replay)
+Four-drone takeoff, formation enable and mochila replay have been observed in SITL. Record outdoor results separately. [Gazebo rehearsal](GAZEBO_RUNBOOK_VELOCITY.md#formation-and-mochila-replay)
 
 ---
 
@@ -807,11 +823,46 @@ Everything here has actually happened during development or testing.
   for whatever the RSCL formation controller ends up wanting from the leader directly; until that
   controller lands, treat them as unverified.
 
-# The interface handed to RSCL
+# Interface for an external controller (velocity)
 
-| Topic | Type | Direction |
-| --- | --- | --- |
-| `/droneN/odom` | `nav_msgs/Odometry` | us → controller, 25 Hz, `frame_id: swarm_origin` |
-| `/droneN/cmd_vel` | `geometry_msgs/Twist` | controller → us, world ENU, clamped |
+What a controller of your own needs to fly these drones on velocity, in place of
+`formation_controller`. Stages 0–5 stay as they are, and `formation.launch.py` still gives the leader,
+the targets and the panel. Leave our controllers **CTRL OFF**: disabled, they publish no commands,
+so yours is the only one.
+
+**Inputs, published by the stack:**
+
+| Topic | Type | QoS | Contents |
+| --- | --- | --- | --- |
+| `/droneN/odom` | `nav_msgs/Odometry` | best effort | Pose in `swarm_origin`, world ENU (x east, y north, z up), metres. Twist in the **body** frame (`child_frame_id: droneN/base_link`). 25 Hz |
+| `/droneN/formation_target` | `nav_msgs/Odometry` | best effort | Where drone N should be: pose and twist in `swarm_origin`, world ENU. 20 Hz, only after **RESET LEADER** |
+| `/formation/leader` | `nav_msgs/Odometry` | reliable | The virtual leader itself, same frames as the targets |
+| `/droneN/mavros/state` | `mavros_msgs/State` | best effort | `mode` and `armed` |
+
+A best-effort topic is only heard by a best-effort subscription (`rclcpp::SensorDataQoS()`,
+`qos_profile_sensor_data` in Python); a default reliable one receives nothing.
+
+**Output, published by the controller:**
+
+| Topic | Type | QoS | Contents |
+| --- | --- | --- | --- |
+| `/droneN/cmd_vel` | `geometry_msgs/Twist` | reliable (the default) | `linear`: velocity in world ENU, m/s. `angular.z`: yaw rate, rad/s, counter-clockwise positive. The other fields are ignored |
+
+**What the bridge does with it:**
+
+- Clamps it without changing its direction: 1.0 m/s in xy with the plain bridge, 1.5 with
+  `bridge.launch.py`; 0.5 m/s in z; 0.5 rad/s of yaw. A NaN or inf is dropped.
+- A command older than 0.5 s becomes zero velocity: the drone holds in GUIDED and carries on when
+  commands come back. If the bridge itself dies, ArduCopter's `GUID_TIMEOUT` holds it after 3 s.
+- Ignores a drone whose `GUID_OPTIONS` is not 0.
+
+**What the controller must do:**
+
+- Publish only while its drone is **GUIDED and armed**, after takeoff. Mode, arming and takeoff
+  come from the panel or `first_flight`, never from the controller.
+- Publish at 10 Hz or more (ours run at 20 Hz), so the 0.5 s watchdog never trips in flight.
+- Keep its targets inside the fence, (−15, −15, 1) to (25, 15, 10) m in `swarm_origin`
+  (`fence_min` / `fence_max` in `formation.yaml`). Our controllers clamp to it; the bridge does not.
+- Rotate the odometry twist by the pose's orientation if it needs the velocity in world ENU.
 
 Their controller should need nothing else. If it does, that is a gap in this stack, not theirs.

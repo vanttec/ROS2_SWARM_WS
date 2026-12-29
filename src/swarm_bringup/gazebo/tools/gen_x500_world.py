@@ -40,7 +40,7 @@ WORLD_HEAD = """<?xml version="1.0" ?>
 {table}
 
   Spawn spacing is set by this world. The team tutorial starts all SITL instances
-  at CMAC with no additional home offsets. See docs/GAZEBO_RUNBOOK.md.
+  at CMAC with no additional home offsets. See docs/GAZEBO_RUNBOOK_VELOCITY.md.
 -->
 <sdf version="1.9">
   <world name="x500_swarm">

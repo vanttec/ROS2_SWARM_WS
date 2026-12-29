@@ -68,7 +68,7 @@ ArduCopter 4.7.2 SITL**: after a 109° leader turn, all four drones' yaw matched
 
 `formation.yaml` sets `interface: acceleration` in its shared section, and `command_bridge` runs
 on the same file (`bridge.launch.py`), so both sides always agree. The steps that differ from
-velocity are in [`docs/ACCELERATION_HANDBOOK.md`](../../docs/ACCELERATION_HANDBOOK.md). Each drone is then a double
+velocity are in the acceleration runbooks ([Gazebo](../../docs/GAZEBO_RUNBOOK_ACCELERATION.md), [field](../../docs/FIELD_RUNBOOK_ACCELERATION.md)). Each drone is then a double
 integrator, **p̈ = a**. The law above stays, as the **outer loop**: its output is no longer sent,
 it is the velocity the drone should have. An **inner loop** turns the velocity error into an
 acceleration:
@@ -213,11 +213,11 @@ as a backstop.
 
 ## Running it in SITL
 
-Follow the [Gazebo runbook](../../docs/GAZEBO_RUNBOOK.md) for setup and the [formation and mochila replay procedure](../../docs/GAZEBO_RUNBOOK.md#formation-and-mochila-replay) for panel operation. The launch starts the leader, one controller per drone, the panel and, with `use_sim_time:=true`, the Gazebo clock relay. Gazebo supplies the clock during bag playback.
+Follow the [Gazebo runbook](../../docs/GAZEBO_RUNBOOK_VELOCITY.md) for setup and the [formation and mochila replay procedure](../../docs/GAZEBO_RUNBOOK_VELOCITY.md#formation-and-mochila-replay) for panel operation. The launch starts the leader, one controller per drone, the panel and, with `use_sim_time:=true`, the Gazebo clock relay. Gazebo supplies the clock during bag playback.
 
 The controllers publish acceleration by default (`interface: acceleration` in `formation.yaml`),
 which needs `GUID_OPTIONS` 48 on the drones before arming: follow
-[`docs/ACCELERATION_HANDBOOK.md`](../../docs/ACCELERATION_HANDBOOK.md). Start the bridge on the
+[`docs/GAZEBO_RUNBOOK_ACCELERATION.md`](../../docs/GAZEBO_RUNBOOK_ACCELERATION.md). Start the bridge on the
 same file, so it listens to that interface and takes the matching limits (`command_bridge` section:
 `max_xy_speed` 1.5 for `v_max_xy`, `max_xy_accel` 1.5 for `a_max_xy`):
 
@@ -305,14 +305,15 @@ What is adapted on our side, and why:
 
 The adapter runs under the name `formation_controller`, so the panel's CTRL buttons reach it.
 
-**Building it.** The whole `basalt_sim` package needs `crazyflie_interfaces`, GLFW and MuJoCo.
-`control_node` alone needs only `rclcpp`, `actuator_msgs`, Eigen and `tf2_ros`, all already here, so
-for SITL its `control.cpp` can also be built on its own in a small package (`basalt_package:=` names
-whichever package provides `control_node`). Build it in its own workspace and source it before the
-launch.
+**Building it.** In its own workspace, sourced before the launch: steps in
+[Building Basalt](../../docs/GAZEBO_RUNBOOK_ACCELERATION.md#building-basalt). The whole
+`basalt_sim` package also needs `crazyflie_interfaces` (apt) for its other nodes; `control_node`
+alone needs only `rclcpp`, `actuator_msgs`, Eigen and `tf2_ros`, all already here, so its
+`control.cpp` can also be built on its own in a small package (`basalt_package:=` names whichever
+package provides `control_node`).
 
 **Running it in SITL.** As in [Running it in SITL](#running-it-in-sitl) and the
-[acceleration handbook](../../docs/ACCELERATION_HANDBOOK.md#noes-basalt-controller): every drone at
+[acceleration runbook](../../docs/GAZEBO_RUNBOOK_ACCELERATION.md#noes-basalt-controller-in-sitl): every drone at
 `GUID_OPTIONS` 48 before arming, then the bridge with his limits and `basalt.launch.py`:
 
 ```bash

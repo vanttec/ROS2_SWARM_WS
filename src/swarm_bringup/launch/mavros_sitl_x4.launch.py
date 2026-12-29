@@ -3,8 +3,8 @@
 Mirrors mavros_x4.launch.py, but points at localhost SITL rather than the ESP8266 bridges, and uses
 the sysids SITL assigns with --auto-sysid (1-4) rather than the aircraft's own (19/17/32/31).
 
-Follow docs/GAZEBO_RUNBOOK.md from the workspace root. Start Gazebo, then the four
-SITL instances. In a separate sourced ROS terminal, launch one MAVROS group:
+Follow docs/GAZEBO_RUNBOOK_VELOCITY.md (or _ACCELERATION.md) from the workspace root. Start
+Gazebo, then the four SITL instances. In a separate sourced ROS terminal, launch one MAVROS group:
 
     ros2 launch swarm_bringup mavros_sitl_x4.launch.py
 

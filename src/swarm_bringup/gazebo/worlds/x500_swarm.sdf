@@ -11,7 +11,7 @@
     drone4  -I3  FDM 9032/9033  MAVLink TCP 5790  at x = 9 m east
 
   Spawn spacing is set by this world. The team tutorial starts all SITL instances
-  at CMAC with no additional home offsets. See docs/GAZEBO_RUNBOOK.md.
+  at CMAC with no additional home offsets. See docs/GAZEBO_RUNBOOK_VELOCITY.md.
 -->
 <sdf version="1.9">
   <world name="x500_swarm">
