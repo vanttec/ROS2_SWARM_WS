@@ -7,7 +7,8 @@ RSCL owns the leader–follower formation controller, which already works in sim
 under motion capture. This workspace is the **outdoor replacement for the MOCAP room**. The target
 interface is deliberately small — the formation controller should only ever see
 `/droneN/odom` (`nav_msgs/Odometry`) coming in and `/droneN/cmd_vel` (`geometry_msgs/Twist`) going
-out, with MAVLink, WiFi, RTK and origin math hidden inside this stack.
+out, with MAVLink, WiFi, RTK and origin math hidden inside this stack. A controller may instead
+command acceleration on `/droneN/cmd_accel`; see [Plugging in a controller](#plugging-in-a-controller).
 
 The full specification is in [`RCSL Collab.pdf`](RCSL%20Collab.pdf) in the repo root.
 
@@ -25,8 +26,38 @@ teleop_velocity ─┐
                  ├─> /droneN/cmd_vel ─> command_bridge ─> /droneN/mavros/setpoint_velocity/
 RSCL controller ─┘                      clamp + watchdog      cmd_vel_unstamped
 
+formation_controller ─> /droneN/cmd_accel ─> command_bridge ─> /droneN/mavros/setpoint_raw/local
+                                   (interface:=acceleration)
+
 first_flight:  GUIDED → arm → takeoff → hand over → land   (Ctrl-C lands)
 ```
+
+### Plugging in a controller
+
+The bridge listens to **one** interface at a time, chosen with its `interface` parameter, so two
+controllers can never fight over a drone. Run it with the same interface your controller publishes:
+
+| `interface` | Topic | Message | Meaning |
+| --- | --- | --- | --- |
+| `velocity` (default) | `/droneN/cmd_vel` | `geometry_msgs/Twist` | `linear` m/s, world ENU; `angular.z` yaw rate, rad/s |
+| `acceleration` | `/droneN/cmd_accel` | `geometry_msgs/Accel` | `linear` m/s², world ENU; `angular.z` **yaw rate**, rad/s |
+
+`angular.z` stays a yaw *rate* in acceleration mode because ArduCopter takes a yaw or a yaw rate,
+never an angular acceleration. With acceleration, ArduCopter's GUIDED integrates your command into
+its own velocity and position targets, so the drone behaves as p'' = a.
+
+What a controller has to know in acceleration mode:
+
+- **Zero acceleration does not stop a drone**; it keeps its velocity. To stop, brake against the
+  measured velocity, or stop publishing: after `stale_timeout` (0.5 s) the bridge sends zero
+  velocity and ArduCopter brakes. Never repeat a zero acceleration to "hold".
+- **Stay under the speed limit yourself.** Nothing in ArduCopter limits speed in this mode, so the
+  bridge caps the acceleration along the velocity as the speed nears `max_xy_speed` and brakes
+  past it. That is a safety net, not part of your control loop; a controller that rides it will
+  see its commands trimmed.
+- **Integrators:** when the bridge trims, the drone stops responding to the trimmed part. Integrate
+  only while your own output is unsaturated, as `formation_controller` does, or it winds up.
+- Commands only reach a drone in GUIDED and armed, exactly as with velocity.
 
 ## Hardware
 
@@ -183,9 +214,21 @@ and listens on port 14555.
   (`geometry_msgs/Twist`, world ENU) and forwards it to
   `/droneN/mavros/setpoint_velocity/cmd_vel_unstamped` at a steady 20 Hz.
   Parameters: `namespaces`, `stream_hz` (20), `stale_timeout` (0.5), `max_xy_speed` (1.0),
-  `max_z_speed` (0.5), `max_yaw_rate` (0.5), `hold_mode` (**empty**), `hold_timeout` (2.0).
+  `max_z_speed` (0.5), `max_yaw_rate` (0.5), `hold_mode` (**empty**), `hold_timeout` (2.0),
+  `interface` (`velocity`).
 
-  It rejects NaN/inf, clamps speed, and watchdogs the command stream:
+  With `interface:=acceleration` it subscribes `/droneN/cmd_accel` (`geometry_msgs/Accel`)
+  instead and forwards it to `/droneN/mavros/setpoint_raw/local` with position and velocity
+  masked off ([Plugging in a controller](#plugging-in-a-controller)). Extra parameters:
+  `max_xy_accel` (1.0 m/s²), `max_z_accel` (0.5 m/s²) and `speed_limit_gain` (2.0 1/s). It reads
+  `mavros/local_position/velocity_local` and allows at most `speed_limit_gain · (max_xy_speed −
+  speed)` of acceleration along the velocity: untouched far below the limit, nothing at it, a
+  brake past it. Cutting only at the limit overshot it by ~20 % in SITL; this holds a 1.0 m/s
+  limit to 1.01 m/s at 0.5 m/s² and 1.05 m/s at 1.0 m/s². Without a fresh velocity reading it
+  cannot limit speed, so it sends zero velocity instead.
+
+  It rejects NaN/inf, clamps speed, and watchdogs the command stream (in acceleration mode too:
+  the stale action is still zero *velocity*):
 
   | Since last command | Action |
   | ------------------ | ------ |
@@ -289,14 +332,7 @@ publishes its sensor topics with.
 
 ## Simulation (ArduPilot SITL + Gazebo)
 
-The four aircraft can be replaced by ArduPilot SITL flying a Gazebo model of the **Holybro X500
-V2**, so the simulated airframe is the one on the bench rather than the stock Iris. SITL is
-useful here because each copter can be given **its own EKF origin** — the same frame mismatch you
-get outdoors, reproducible on a laptop without flying.
-
-Gazebo runs in the `humble` container (that's where `gz` and the headers are); ArduPilot SITL runs
-on the host (its binary is built against the host's glibc). They reach each other over localhost
-because the container shares the host network namespace.
+The [Gazebo runbook](docs/GAZEBO_RUNBOOK.md) takes the team from a clean workspace build through four X500s in SITL, shared-frame odometry, panel takeoff, formation control and recorded mochila playback. It also covers the manual flight rehearsal and shutdown.
 
 ### The X500 V2 model
 
@@ -341,81 +377,11 @@ cd src/swarm_bringup/gazebo/tools
 
 Edit `gen_x500_world.py` and regenerate; do not edit the `.sdf`.
 
-### Running it
+### Shared-frame spacing
 
-| Instance | sysid | FDM (SITL↔gz) | MAVLink TCP |
-| -------- | ----- | ------------- | ----------- |
-| `-I0`    | 1     | 9002 / 9003   | 5760        |
-| `-I1`    | 2     | 9012 / 9013   | 5770        |
-| `-I2`    | 3     | 9022 / 9023   | 5780        |
-| `-I3`    | 4     | 9032 / 9033   | 5790        |
+The standard world spawns the drones at 0, 3, 6 and 9 m east. With all four SITL instances started at CMAC, local odometry can already contain that displacement. Small relay corrections are expected. Check the positions on `/droneN/odom` to verify spacing.
 
-One-time setup of the ArduPilot↔Gazebo bridge plugin, **inside the container**:
-
-```bash
-mkdir -p ~/gz_ws/src && cd ~/gz_ws/src
-git clone https://github.com/ArduPilot/ardupilot_gazebo.git
-cd ardupilot_gazebo && export GZ_VERSION=harmonic
-cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo && cmake --build build -j$(nproc)
-```
-
-Then, in the container, point Gazebo at both the plugin and this repo's model and start the world.
-Verify one vehicle works before trying four:
-
-```bash
-cd <workspace root>/src/swarm_bringup/gazebo
-export GZ_SIM_SYSTEM_PLUGIN_PATH=$HOME/gz_ws/src/ardupilot_gazebo/build
-export GZ_SIM_RESOURCE_PATH=$PWD/models
-gz sim -r worlds/x500_single.sdf      # then worlds/x500_swarm.sdf for all four
-```
-
-On the host, with the workspace sourced:
-
-```bash
-cd ~/ardupilot
-./Tools/autotest/sim_vehicle.py -v ArduCopter -f gazebo-iris --model JSON \
-    --count 4 --auto-sysid -L CMAC --no-mavproxy \
-    --add-param-file=$(ros2 pkg prefix swarm_bringup)/share/swarm_bringup/config/x500_v2.parm
-```
-
-`-f gazebo-iris` is still the right frame: it is what marks the sim as externally driven, and the
-only iris-specific parameters it loads (IRLock, a simulated analog rangefinder) are switched back
-off in `x500_v2.parm`.
-
-And in the container, in place of `mavros_x4.launch.py`:
-
-```bash
-ros2 launch swarm_bringup mavros_sitl_x4.launch.py
-```
-
-Everything downstream — `odom_relay`, `link_monitor`, `orientation_monitor`, `teleop_velocity` —
-works unchanged against the simulator, because the namespaces and topic names are identical.
-
-### Two things that will confuse you once
-
-**Nothing moves until every link is up.** The plugin runs `lock_step`, and all four copters live in
-one Gazebo world, so the world cannot step until all four SITL instances are being driven — and a
-SITL instance does not start its loop until a GCS attaches to its MAVLink port. Start Gazebo, start
-SITL, then launch MAVROS; the scene is frozen in between, which is not a fault. Expect roughly
-**0.37× real time** with four copters on one machine (measured), so a 25 Hz stream arrives at
-closer to 9 Hz on the wall clock. Judge rates against `link_monitor` in SITL only relatively.
-
-**Spacing lives in the world, not in `--auto-offset-line`.** SITL anchors each instance's EKF
-origin to its `--home`, and `--auto-offset-line` shifts that home *without moving the model in
-Gazebo*. Use both and the two disagree: measured with a 1.5 m world plus `90,1.5`, Gazebo showed
-the copters 1.5 m apart while `/droneN/odom` reported 3 m — both "correct", since the published
-value is the true geodetic position, but the picture no longer matches the field.
-
-So the world carries the full 3 m and no offset is passed. Gazebo and `/droneN/odom` then agree,
-and the layout matches what you tape out on the ground.
-
-The offset-cancellation maths was proven separately on 30 Oct with a 1.5 m world plus `90,1.5`:
-offsets resolved to `+0.01 / +1.51 / +3.01 / +4.51` and published positions came out
-`0 / 2.999 / 5.999 / 8.998 m` — within 2 mm across four drones.
-
-Each drone sits at a different, non-zero offset from its own origin, which is the condition the
-shared-frame maths needs to be tested against. Do not read absolute formation distances off the
-simulated map.
+A separate offset-cancellation test used a 1.5 m world and `--auto-offset-line 90,1.5`. It produced offsets of approximately 0, 1.5, 3 and 4.5 m and published positions near 0, 3, 6 and 9 m. That configuration intentionally makes the reported spacing differ from Gazebo’s model spacing.
 
 ## Build and run
 
@@ -424,7 +390,7 @@ Prerequisites: Ubuntu 22.04 with ROS 2 Humble, plus
 script.
 
 ```bash
-cd <workspace root>
+cd "$(git rev-parse --show-toplevel)"
 colcon build --symlink-install
 source install/setup.bash
 

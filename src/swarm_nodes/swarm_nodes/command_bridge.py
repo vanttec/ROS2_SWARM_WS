@@ -1,4 +1,4 @@
-"""Validate, clamp and watchdog every velocity command before it reaches the autopilot.
+"""Validate, clamp and watchdog every velocity or acceleration command before it reaches the autopilot.
 
 Subscribes /droneN/cmd_vel (what the formation controller and teleop_velocity publish) and
 forwards it to /droneN/mavros/setpoint_velocity/cmd_vel_unstamped. Nothing else in the stack is
@@ -34,17 +34,40 @@ before anything can command the drone again -- but know what each option costs:
             the sticks it descends and lands, which is worse than simply staying in GUIDED.
 
 Twist is in world ENU (x = east, y = north, z = up), angular.z is yaw rate. MAVROS converts to NED.
+
+The acceleration interface (interface:=acceleration)
+----------------------------------------------------
+Instead of /droneN/cmd_vel the bridge then listens to /droneN/cmd_accel, a geometry_msgs/Accel:
+linear is the acceleration in world ENU (m/s^2), angular.z is the YAW RATE in rad/s -- not an
+angular acceleration, because ArduCopter only takes a yaw or a yaw rate. Only one interface is live
+at a time, so two controllers can never fight over a drone.
+
+It goes out on mavros/setpoint_raw/local with position and velocity masked off. ArduCopter's GUIDED
+integrates it into its own velocity and position targets and tracks those, so the drone behaves as
+p'' = a. Two things change compared with velocity:
+
+  - Nothing in ArduPilot limits speed any more. A constant acceleration means ever more speed, so
+    the bridge reads the measured velocity and drops the part of the acceleration that would push
+    the speed past max_xy_speed / max_z_speed.
+  - Zero acceleration does NOT stop a drone; it keeps whatever velocity it has. So a stale command,
+    or a stale velocity reading, still sends ZERO VELOCITY, exactly as in velocity mode. ArduPilot
+    accepts the switch from acceleration to velocity targets and brakes.
 """
 import math
 
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from geometry_msgs.msg import Twist
-from mavros_msgs.msg import State
+from geometry_msgs.msg import Accel, Twist, TwistStamped
+from mavros_msgs.msg import PositionTarget, State
 from mavros_msgs.srv import SetMode
 
 ZERO = Twist()
+
+# Use acceleration and yaw rate; ignore position, velocity and yaw.
+ACCEL_ONLY = (PositionTarget.IGNORE_PX | PositionTarget.IGNORE_PY | PositionTarget.IGNORE_PZ
+              | PositionTarget.IGNORE_VX | PositionTarget.IGNORE_VY | PositionTarget.IGNORE_VZ
+              | PositionTarget.IGNORE_YAW)
 
 
 class CommandBridge(Node):
@@ -77,7 +100,20 @@ class CommandBridge(Node):
         self.max_z = self.declare_parameter('max_z_speed', 0.5).value
         self.max_yaw = self.declare_parameter('max_yaw_rate', 0.5).value
 
-        self.last_cmd = {ns: None for ns in self.drone_ns}      # Twist, already clamped
+        # 'velocity' (cmd_vel, Twist) or 'acceleration' (cmd_accel, Accel). See the docstring.
+        self.interface = self.declare_parameter('interface', 'velocity').value
+        if self.interface not in ('velocity', 'acceleration'):
+            raise ValueError(f"interface must be 'velocity' or 'acceleration', "
+                             f"not {self.interface!r}")
+        self.accel_mode = self.interface == 'acceleration'
+        self.max_xy_accel = self.declare_parameter('max_xy_accel', 1.0).value    # m/s^2
+        self.max_z_accel = self.declare_parameter('max_z_accel', 0.5).value      # m/s^2
+        # 1/s. How hard the speed limit pulls back: the allowed acceleration along the velocity
+        # is this times the speed still left before the limit.
+        self.speed_limit_gain = self.declare_parameter('speed_limit_gain', 2.0).value
+
+        self.last_cmd = {ns: None for ns in self.drone_ns}      # Twist or Accel, already clamped
+        self.velocity = {ns: None for ns in self.drone_ns}      # (vx, vy, vz) ENU, receipt time
         self.last_time = {ns: None for ns in self.drone_ns}     # seconds, monotonic-ish
         self.handed_over = {ns: False for ns in self.drone_ns}  # mode switched, awaiting GUIDED
         self.handover_sent = {ns: False for ns in self.drone_ns}  # request in flight, don't spam
@@ -85,8 +121,10 @@ class CommandBridge(Node):
         self.was_armed = {ns: False for ns in self.drone_ns}    # armed, as of the last state msg
 
         self.setpoint_pubs = {}
+        self.accel_pubs = {}
         self.mode_clients = {}
         for ns in self.drone_ns:
+            # Velocity mode streams through it; acceleration mode only for its zero-velocity stop.
             self.setpoint_pubs[ns] = self.create_publisher(
                 Twist, f'/{ns}/mavros/setpoint_velocity/cmd_vel_unstamped', 10)
             # A "client" is a phone line to a service on another node. Creating it does not do
@@ -95,16 +133,29 @@ class CommandBridge(Node):
             # if hold_mode was set -- by default we never change mode at all.
             # (A topic is a broadcast: shout and move on. A service is a request: ask, get a reply.)
             self.mode_clients[ns] = self.create_client(SetMode, f'/{ns}/mavros/set_mode')
-            self.create_subscription(Twist, f'/{ns}/cmd_vel',
-                                     lambda msg, ns=ns: self.on_cmd(ns, msg), 10)
+            if self.accel_mode:
+                self.accel_pubs[ns] = self.create_publisher(
+                    PositionTarget, f'/{ns}/mavros/setpoint_raw/local', 10)
+                self.create_subscription(Accel, f'/{ns}/cmd_accel',
+                                         lambda msg, ns=ns: self.on_accel(ns, msg), 10)
+                # Already world ENU, unlike the body-frame twist in local_position/odom.
+                self.create_subscription(TwistStamped, f'/{ns}/mavros/local_position/velocity_local',
+                                         lambda msg, ns=ns: self.on_velocity(ns, msg),
+                                         qos_profile_sensor_data)
+            else:
+                self.create_subscription(Twist, f'/{ns}/cmd_vel',
+                                         lambda msg, ns=ns: self.on_cmd(ns, msg), 10)
             self.create_subscription(State, f'/{ns}/mavros/state',
                                      lambda msg, ns=ns: self.on_state(ns, msg),
                                      qos_profile_sensor_data)
 
         self.create_timer(1.0 / stream_hz, self.stream)
         self.get_logger().info(
-            f'bridging {len(self.drone_ns)} drones at {stream_hz:.0f} Hz | '
-            f'limits {self.max_xy} m/s xy, {self.max_z} m/s z, {self.max_yaw} rad/s yaw | '
+            f'bridging {len(self.drone_ns)} drones at {stream_hz:.0f} Hz, {self.interface} '
+            f'interface | limits {self.max_xy} m/s xy, {self.max_z} m/s z, '
+            f'{self.max_yaw} rad/s yaw'
+            + (f', {self.max_xy_accel} m/s^2 xy, {self.max_z_accel} m/s^2 z'
+               if self.accel_mode else '') + ' | '
             f'zero velocity after {self.stale_timeout}s, then '
             + (f'{self.hold_mode} after {self.hold_timeout}s'
                if self.hold_mode else
@@ -174,6 +225,74 @@ class CommandBridge(Node):
         out.angular.z = max(-self.max_yaw, min(self.max_yaw, msg.angular.z))
         return out
 
+    def on_accel(self, ns, msg):
+        values = (msg.linear.x, msg.linear.y, msg.linear.z, msg.angular.z)
+        if not all(math.isfinite(v) for v in values):
+            self.get_logger().warn(f'{ns}: acceleration contains NaN or inf, ignored',
+                                   throttle_duration_sec=2.0)
+            return
+        out = Accel()
+        # Same rules as clamp(): shrink the sideways arrow as a whole, the rest per axis.
+        ax, ay = msg.linear.x, msg.linear.y
+        norm = math.hypot(ax, ay)
+        if norm > self.max_xy_accel:
+            ax, ay = ax * self.max_xy_accel / norm, ay * self.max_xy_accel / norm
+        out.linear.x, out.linear.y = ax, ay
+        out.linear.z = max(-self.max_z_accel, min(self.max_z_accel, msg.linear.z))
+        out.angular.z = max(-self.max_yaw, min(self.max_yaw, msg.angular.z))
+        self.last_cmd[ns] = out
+        self.last_time[ns] = self.now()
+
+    def on_velocity(self, ns, msg):
+        v = msg.twist.linear
+        self.velocity[ns] = ((v.x, v.y, v.z), self.now())
+
+    def speed_limited(self, accel, velocity):
+        """Keep the speed under its limit by capping the acceleration along the velocity.
+
+        The cap is speed_limit_gain * (limit - speed): generous far below the limit, shrinking to
+        zero as the speed reaches it, and a brake once past it. Cutting only AT the limit let the
+        drone overshoot it by ~20%, since ArduPilot jerk-limits the change and the velocity
+        reading lags. Only the component along the velocity is touched, so the drone can still
+        turn and slow down.
+        """
+        ax, ay, az = accel.linear.x, accel.linear.y, accel.linear.z
+        vx, vy, vz = velocity
+        speed = math.hypot(vx, vy)
+        if speed > 0.0:
+            along = (ax * vx + ay * vy) / speed
+            cap = self.speed_limit_gain * (self.max_xy - speed)
+            if along > cap:
+                ax += (cap - along) * vx / speed
+                ay += (cap - along) * vy / speed
+                norm = math.hypot(ax, ay)       # a strong brake must still respect max_xy_accel
+                if norm > self.max_xy_accel:
+                    ax, ay = ax * self.max_xy_accel / norm, ay * self.max_xy_accel / norm
+        # Vertical: the same cap, in whichever direction the drone is moving.
+        cap_up = self.speed_limit_gain * (self.max_z - vz)
+        cap_down = self.speed_limit_gain * (-self.max_z - vz)
+        az = max(cap_down, min(cap_up, az))
+        az = max(-self.max_z_accel, min(self.max_z_accel, az))
+        return ax, ay, az
+
+    def send_accel(self, ns):
+        """Publish the latest acceleration, or stop the drone if its velocity reading is stale."""
+        velocity = self.velocity[ns]
+        if velocity is None or self.now() - velocity[1] >= self.stale_timeout:
+            self.get_logger().warn(f'{ns}: no fresh velocity, cannot limit speed; '
+                                   f'stopping on zero velocity', throttle_duration_sec=2.0)
+            self.setpoint_pubs[ns].publish(ZERO)
+            return
+        cmd = self.last_cmd[ns]
+        target = PositionTarget()
+        target.header.stamp = self.get_clock().now().to_msg()
+        target.coordinate_frame = PositionTarget.FRAME_LOCAL_NED   # MAVROS converts from ENU
+        target.type_mask = ACCEL_ONLY
+        a = target.acceleration_or_force
+        a.x, a.y, a.z = self.speed_limited(cmd, velocity[0])
+        target.yaw_rate = cmd.angular.z
+        self.accel_pubs[ns].publish(target)
+
     def stream(self):
         """Runs 20 times a second, forever, whether or not anyone is sending us commands.
 
@@ -191,7 +310,10 @@ class CommandBridge(Node):
             age = self.now() - last
 
             if age < self.stale_timeout:
-                self.setpoint_pubs[ns].publish(self.last_cmd[ns])   # fresh -- fly it
+                if self.accel_mode:
+                    self.send_accel(ns)
+                else:
+                    self.setpoint_pubs[ns].publish(self.last_cmd[ns])   # fresh -- fly it
             elif not self.hold_mode or age < self.hold_timeout:
                 # Stop and hold. With no hold_mode set this is where we stay: the drone holds in
                 # GUIDED, recoverable the instant commands resume.

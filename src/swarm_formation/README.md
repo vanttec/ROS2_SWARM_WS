@@ -2,8 +2,9 @@
 
 Four ArduCopters hold a square, a line or a triangle around a virtual leader that you drive from
 a panel. It is an experiment on top of the existing stack, and it uses exactly the interface
-handed to RSCL: `/droneN/odom` in, `/droneN/cmd_vel` out. Everything else (MAVROS, stream rates,
-the shared frame, clamping and the command watchdog) is the stack's, unchanged.
+handed to RSCL: `/droneN/odom` in, `/droneN/cmd_vel` out, or `/droneN/cmd_accel` with
+`interface: acceleration` ([below](#acceleration-interface-a-cascade)). Everything else (MAVROS,
+stream rates, the shared frame, clamping and the command watchdog) is the stack's, unchanged.
 
 ```
 formation_panel ──leader_cmd──> formation_leader ──formation_target──> formation_controller ×4
@@ -62,6 +63,55 @@ is capped at `i_max`. In still air with the feedforward, steady-state error is a
 the error wrapped to [−π, π] so a drone never turns the long way round. It goes out in
 `angular.z`, which MAVROS sends as `yaw_rate` in SET_POSITION_TARGET_LOCAL_NED. **Verified on
 ArduCopter 4.7.2 SITL**: after a 109° leader turn, all four drones' yaw matched the leader's to 0.1°.
+
+## Acceleration interface: a cascade
+
+`formation.yaml` sets `interface: acceleration`, and `command_bridge` has to run with
+`-p interface:=acceleration` to match. ArduCopter then integrates the commanded acceleration into
+its own velocity and position targets, so each drone is a double integrator, **p̈ = a**. The law
+above stays, as the **outer loop**: its output is no longer sent, it is the velocity the drone
+should have. An **inner loop** turns the velocity error into an acceleration:
+
+```
+v_ref = v_d + v_max · tanh(K‖e‖ / v_max) · e/‖e‖     (the law above, clamped to v_max)
+a     = k_v · (v_ref − v),        ‖a_xy‖ ≤ a_max_xy,  |a_z| ≤ a_max_z
+```
+
+v is the measured velocity: the odometry twist, which MAVROS gives in the body frame, rotated into
+world ENU with the odometry's orientation. Yaw is unchanged and still goes out as a yaw rate.
+
+**Why it still converges.** Call the inner loop's error s = v − v_ref. While a is not
+saturated:
+
+```
+ṡ = a − v̇_ref = −k_v · s − v̇_ref
+```
+
+so s decays at rate k_v down to a residual of about ‖v̇_ref‖ / k_v. The outer loop now sees
+ė = v_d − v = −sat(e) − s, and with the same V = ½ eᵀe:
+
+```
+V̇ = −‖e‖ · v_max · tanh(K‖e‖ / v_max) − eᵀs
+```
+
+The first term is the old, always negative one; −eᵀs is the price of the inner loop not being
+perfect. V̇ is negative whenever the correction beats ‖s‖, so the error shrinks into a small ball
+of radius about ‖s‖/K near the target (input-to-state stability). This is weaker than the
+velocity case: the error is bounded and small, not proven to reach exactly zero, unless v̇_ref is
+fed forward. Two things keep the ball small:
+
+- **k_v well above K** (2.0 against 0.8), so s dies faster than the outer loop moves.
+- **v̇_ref is small**: the leader's acceleration is limited to 0.5 m/s², which bounds ‖s‖ near
+  0.25 m/s and the transient error near 0.3 m. Measured: 0.14 m (table below). With the leader at
+  rest v̇_ref → 0, s → 0 and so does e.
+
+There is no feedforward of v̇_ref yet (a = k_v·(v_ref − v) only); add it if the errors call for it.
+
+**Stopping is different.** Zero acceleration does not stop a drone, it keeps its velocity. When
+the controller disables, or its odometry or target goes stale, it sends one braking command
+(−k_v·v) and then goes quiet; `command_bridge`, seeing no newer command, sends zero velocity after
+its `stale_timeout` and ArduCopter brakes. Repeating a zero acceleration would keep the drone
+coasting.
 
 ## Frames
 
@@ -125,7 +175,7 @@ as a backstop.
 | --- | --- |
 | Not enabled | No commands. Nothing is enabled, armed, taken off or mode-switched without a button press |
 | Leaves GUIDED, or disarms | Controller disables itself; returning to GUIDED does **not** resume it |
-| Odometry or target older than `stale_timeout` | Zero velocity |
+| Odometry or target older than `stale_timeout` | Zero velocity (acceleration interface: one braking command, then the bridge's zero velocity) |
 | Odometry jumps > `max_pose_jump` | Controller disables itself |
 | Enable requested more than `max_enable_error` from target | Refused (leader not reset where the swarm is) |
 | Leader command stream stops | Leader decelerates to rest after `cmd_timeout` |
@@ -133,45 +183,24 @@ as a backstop.
 
 ## Running it in SITL
 
-Bring up the simulation as in [`docs/GAZEBO_RUNBOOK.md`](../../docs/GAZEBO_RUNBOOK.md) (Gazebo,
-four SITL instances, `mavros_sitl_x4.launch.py`), then `odom_relay` **before takeoff** and
-`command_bridge` with `max_xy_speed` raised to match `v_max_xy` (its default 1.0 would cut it):
+Follow the [Gazebo runbook](../../docs/GAZEBO_RUNBOOK.md) for setup and the [formation and mochila replay procedure](../../docs/GAZEBO_RUNBOOK.md#formation-and-mochila-replay) for panel operation. The launch starts the leader, one controller per drone, the panel and, with `use_sim_time:=true`, the Gazebo clock relay. Gazebo supplies the clock during bag playback.
+
+The controllers publish acceleration by default (`interface: acceleration` in `formation.yaml`),
+so start the bridge in the same interface. If they do not match, the bridge never receives a
+command and the drones just hold. Raise its `max_xy_speed` to match `v_max_xy` too (its default
+1.0 would cut it):
 
 ```bash
-ros2 run swarm_nodes command_bridge --ros-args -p max_xy_speed:=1.5
+ros2 run swarm_nodes command_bridge --ros-args -p interface:=acceleration -p max_xy_speed:=1.5
 ```
 
-Then:
+To analyze a flight, set `record:=true` on the formation launch. After stopping the recorder, supply the recorded output directory to `plot_errors`:
 
 ```bash
-ros2 launch swarm_formation formation.launch.py use_sim_time:=true record:=true
+ros2 run swarm_formation plot_errors "$experiment_bag" --out errors.png
 ```
 
-`use_sim_time` matters in SITL: four lockstepped copters run slower than real time, and a leader
-integrating wall-clock time would run ahead of drones flying in simulated time. Humble's
-`ros_gz_bridge` is built for Gazebo Fortress and cannot see Harmonic's topics, so `gz_clock`
-relays the clock with Harmonic's own Python bindings. In the field, leave it out
-(`use_sim_time` defaults to false).
-
-In the panel:
-
-1. **ALL → GUIDED**, **ALL → ARM** (one confirmation), then **ALL → TAKEOFF** straight away.
-   ArduCopter disarms if it sits armed too long without taking off.
-2. Wait until all four reach altitude, then **RESET LEADER** (centroid and mean heading of the
-   swarm). In SITL the drones spawn 3 m apart abreast, so the default `line` at 3 m matches the
-   spawn layout and `|e|` reads about 0.
-3. **ALL → CTRL ON**.
-4. Pick a shape, **APPLY FORMATION**. **Hold** the arrow and yaw buttons, or the keys (arrows,
-   PgUp/PgDn, Q/E, Space to stop), to move the leader. It accelerates gently to 0.3 m/s, so a
-   short press moves it only centimetres; the line above the buttons shows where it is. Losing
-   window focus stops it.
-5. **ALL → LAND** (or **LAND ALL**). The controllers disable themselves on entering LAND.
-
-The bag lands in the current directory; plot it with
-
-```bash
-ros2 run swarm_formation plot_errors rosbag2_<date> --out errors.png
-```
+Set `experiment_bag` to the recording from that launch. The mochila input bag contains the leader’s recorded source trajectory.
 
 ## Tuning
 
@@ -179,6 +208,9 @@ ros2 run swarm_formation plot_errors rosbag2_<date> --out errors.png
 | --- | --- | --- |
 | `k` (1/s) | the error dies faster (time constant 1/k), but the outer loop gets closer to ArduCopter's own velocity-loop bandwidth, where the integrator model stops holding. Only 0.8 has been tested; raise in small steps | 0.8 |
 | `v_max_xy`, `v_max_z` | large errors close faster; the cap on the whole command. Keep them at or below `command_bridge`'s limits (`max_xy_speed`, `max_z_speed`), which clamp anyway | 1.5 / 0.5 |
+| `interface` | `velocity` sends `cmd_vel` as before; `acceleration` runs the cascade and sends `cmd_accel`. Must match `command_bridge` | `acceleration` (yaml) |
+| `k_v` (1/s) | velocity follows v_ref more tightly, so the error ball shrinks; too high and it hits `a_max` constantly and starts to chatter. Keep it well above `k` | 2.0 |
+| `a_max_xy`, `a_max_z` (m/s²) | large velocity errors close faster. Keep them at or below `command_bridge`'s `max_xy_accel` / `max_z_accel` (1.0 / 0.5) | 1.0 / 0.5 |
 | `k_yaw` | heading converges faster; capped by `yaw_rate_max` | 0.8 |
 | `ki` | steady wind offsets get removed; too high and it oscillates. If a constant offset appears outdoors, 0.05–0.1 is a cautious (untested) place to start | 0 |
 | leader `max_speed_xy`, `max_yaw_rate` | the formation moves faster, but eats the feedback's authority (see above) | 0.8, 0.15 |
@@ -203,4 +235,18 @@ Start with defaults, watch `|e|` in the panel or the bag, and change one thing a
 | drone4 switched to BRAKE, then back to GUIDED | disabled on BRAKE, stayed disabled in GUIDED until re-enabled |
 | LAND all four | controllers disabled on entering LAND; all four landed and disarmed |
 
-Not tested yet: the integral term, wind, and anything on real aircraft.
+**Velocity against acceleration interface.** The same scripted flight twice, one after the other,
+with the leader limits above (0.3 m/s, 0.15 rad/s) and v_max 1.0. Max `|e|` over the four drones:
+
+| Phase | Velocity | Acceleration |
+| --- | --- | --- |
+| Hover after enabling | 0.02 m | 0.02 m |
+| Leader east at 0.3 m/s | 0.17 m | 0.14 m |
+| Leader stops | 0.15 m | 0.13 m |
+| Leader yaw at 0.15 rad/s | 0.39 m | 0.35 m |
+| line → square | 0.28 m | 0.23 m |
+| Follow mochila (bag 3, 110 s) | 0.33 m | 0.27 m |
+
+Both kept all four controllers on throughout and landed all four.
+
+Not tested yet: the integral term, wind, and anything on real aircraft, in either interface.
