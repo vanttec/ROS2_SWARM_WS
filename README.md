@@ -43,14 +43,26 @@ controllers can never fight over a drone. Run it with the same interface your co
 | `acceleration` | `/droneN/cmd_accel` | `geometry_msgs/Accel` | `linear` m/s², world ENU; `angular.z` **yaw rate**, rad/s |
 
 `angular.z` stays a yaw *rate* in acceleration mode because ArduCopter takes a yaw or a yaw rate,
-never an angular acceleration. With acceleration, ArduCopter's GUIDED integrates your command into
-its own velocity and position targets, so the drone behaves as p'' = a.
+never an angular acceleration.
+
+**What ArduCopter does with the acceleration depends on `GUID_OPTIONS`** (`guided_options` in the
+bridge, which checks each drone's value through MAVROS and ignores a drone that differs):
+
+- **0 (default):** it integrates your command into velocity and position targets of its own and
+  keeps correcting the drone towards them, on top of your command. A controller that closes its
+  own velocity or position loop gets a second, hidden one: measured in SITL, a 1 m/s² pulse
+  overshoots its velocity by ~35 % and sinks back.
+- **48 (bits 4 and 5):** in xy it applies your command and nothing else, p'' = a (still jerk-limited
+  at `PSC_NE_JERK`, 5 m/s³; z keeps its own loop). Use this for a controller that closes position
+  and velocity itself. It also makes ArduCopter **ignore velocity targets in xy**, so the velocity
+  interface refuses it. Set it before arming, e.g. `ros2 param set /drone1/mavros/param
+  GUID_OPTIONS 48`; it stays in the drone's EEPROM until set back to 0.
 
 What a controller has to know in acceleration mode:
 
 - **Zero acceleration does not stop a drone**; it keeps its velocity. To stop, brake against the
-  measured velocity, or stop publishing: after `stale_timeout` (0.5 s) the bridge sends zero
-  velocity and ArduCopter brakes. Never repeat a zero acceleration to "hold".
+  measured velocity, or stop publishing: after `stale_timeout` (0.5 s) the bridge holds the
+  position the drone had then. Never repeat a zero acceleration to "hold".
 - **Stay under the speed limit yourself.** Nothing in ArduCopter limits speed in this mode, so the
   bridge caps the acceleration along the velocity as the speed nears `max_xy_speed` and brakes
   past it. That is a safety net, not part of your control loop; a controller that rides it will
@@ -215,20 +227,23 @@ and listens on port 14555.
   `/droneN/mavros/setpoint_velocity/cmd_vel_unstamped` at a steady 20 Hz.
   Parameters: `namespaces`, `stream_hz` (20), `stale_timeout` (0.5), `max_xy_speed` (1.0),
   `max_z_speed` (0.5), `max_yaw_rate` (0.5), `hold_mode` (**empty**), `hold_timeout` (2.0),
-  `interface` (`velocity`).
+  `interface` (`velocity`), `guided_options` (0). Run it with `--params-file` on the experiment's
+  yaml (`formation.yaml`, plus `basalt.yaml` for Noe's controller) so its interface and limits
+  match the controllers'.
 
   With `interface:=acceleration` it subscribes `/droneN/cmd_accel` (`geometry_msgs/Accel`)
   instead and forwards it to `/droneN/mavros/setpoint_raw/local` with position and velocity
   masked off ([Plugging in a controller](#plugging-in-a-controller)). Extra parameters:
-  `max_xy_accel` (1.0 m/s²), `max_z_accel` (0.5 m/s²) and `speed_limit_gain` (2.0 1/s). It reads
+  `max_xy_accel` (1.5 m/s²), `max_z_accel` (0.5 m/s²) and `speed_limit_gain` (2.0 1/s). It reads
   `mavros/local_position/velocity_local` and allows at most `speed_limit_gain · (max_xy_speed −
   speed)` of acceleration along the velocity: untouched far below the limit, nothing at it, a
   brake past it. Cutting only at the limit overshot it by ~20 % in SITL; this holds a 1.0 m/s
   limit to 1.01 m/s at 0.5 m/s² and 1.05 m/s at 1.0 m/s². Without a fresh velocity reading it
-  cannot limit speed, so it sends zero velocity instead.
+  cannot limit speed, so it stops instead.
 
-  It rejects NaN/inf, clamps speed, and watchdogs the command stream (in acceleration mode too:
-  the stale action is still zero *velocity*):
+  It rejects NaN/inf, clamps speed, and watchdogs the command stream (in acceleration mode the
+  stale action is a position target where the drone was, not zero velocity, which `GUID_OPTIONS`
+  48 ignores; with no fresh position it goes quiet and ArduCopter's `GUID_TIMEOUT` brakes):
 
   | Since last command | Action |
   | ------------------ | ------ |

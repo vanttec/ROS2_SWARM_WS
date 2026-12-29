@@ -1,12 +1,16 @@
 # Formation experiment parameters. See README.md, "Tuning".
 
-# Shared by the leader and the four controllers.
+# Shared by the leader, the four controllers and command_bridge. Run the bridge on this file too
+# (ros2 run swarm_nodes command_bridge --ros-args --params-file <this file>), so the interface the
+# controllers publish and the one the bridge listens to come from one line.
 /**:
   ros__parameters:
     frame_id: swarm_origin
     # Box in swarm_origin (east, north, up), metres.
     fence_min: [-15.0, -15.0, 1.0]
     fence_max: [25.0, 15.0, 10.0]
+    interface: acceleration     # velocity | acceleration
+    guided_options: 0           # the drones' GUID_OPTIONS; 48 = pure acceleration layer (bridge)
 
 formation_leader:
   ros__parameters:
@@ -30,7 +34,7 @@ formation_leader:
 /**/formation_controller:
   ros__parameters:
     k: 0.8                      # 1/s; error decays as exp(-k t) near the target
-    v_max_xy: 1.5               # m/s; run command_bridge with -p max_xy_speed:=1.5 to match
+    v_max_xy: 1.5               # m/s; same as command_bridge's max_xy_speed
     v_max_z: 0.5                # m/s; same as command_bridge's clamp
     k_yaw: 0.8                  # 1/s
     yaw_rate_max: 0.5           # rad/s; same as command_bridge's clamp
@@ -41,11 +45,17 @@ formation_leader:
     min_altitude: 1.5           # m; no enabling below this (takeoff still running)
     max_enable_error: 2.0       # m; no enabling this far from the target
     max_pose_jump: 1.0          # m between odometry messages -> frame changed, disable
-    interface: acceleration     # velocity | acceleration; run command_bridge with the same
     k_v: 2.0                    # 1/s; inner velocity loop, keep well above k
     k_g: 0.0                    # 1/s; pulls v_g to the measured velocity; off, see the controller
     a_max_xy: 1.5               # m/s^2; same as command_bridge's max_xy_accel
     a_max_z: 0.5                # m/s^2; same as command_bridge's max_z_accel
+
+command_bridge:
+  ros__parameters:
+    max_xy_speed: 1.5           # m/s; v_max_xy, so the bridge does not cut the controllers
+    max_z_speed: 0.5
+    max_xy_accel: 1.5           # m/s^2; a_max_xy
+    max_z_accel: 0.5
 
 formation_panel:
   ros__parameters:

@@ -28,6 +28,9 @@ speed, its own jerk limit), v_g runs ahead of the drone and the position error m
 k_g > 0 also pulls v_g back to v; it is off by default because it counts part of the lag twice
 again, so the drone oscillates a little more after the leader starts or stops.
 
+With GUID_OPTIONS bit 5 set (guided_options, shared with command_bridge) ArduCopter keeps no
+velocity of its own in xy, so there is nothing to model and v_g is the measured velocity there.
+
 In:  odom, formation_target, mavros/state.  Out: formation_error and cmd_vel (Twist) or
 cmd_accel (Accel, angular.z = yaw rate), to command_bridge.
 Commands only when enabled through ~/enable, in GUIDED, armed and above min_altitude.
@@ -120,6 +123,8 @@ class FormationController(Node):
         self.accel_mode = interface == 'acceleration'
         self.k_v = p('k_v', 2.0).value              # 1/s; inner velocity loop
         self.k_g = p('k_g', 0.0).value              # 1/s; pulls v_g to the measured velocity, off
+        # ArduCopter's GUID_OPTIONS; bit 5 (32) means it does not hold a velocity of its own in xy.
+        self.ardupilot_holds_xy = not p('guided_options', 0).value & 32
         self.a_max_xy = p('a_max_xy', 1.5).value    # m/s^2
         self.a_max_z = p('a_max_z', 0.5).value
 
@@ -323,6 +328,8 @@ class FormationController(Node):
             else:
                 self.ghost = [g + (a + self.k_g * (v - g)) * dt
                               for g, a, v in zip(self.ghost, self.last_accel, velocity)]
+            if not self.ardupilot_holds_xy:
+                self.ghost[:2] = velocity[:2]
             # u is now v_ref, the outer loop's velocity; the inner loop chases it.
             a_xy, _ = clamp_norm([f + self.k_v * (r - g)
                                   for f, r, g in zip(a_ff[:2], u[:2], self.ghost[:2])],

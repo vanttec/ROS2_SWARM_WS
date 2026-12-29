@@ -66,19 +66,47 @@ ArduCopter 4.7.2 SITL**: after a 109° leader turn, all four drones' yaw matched
 
 ## Acceleration interface: a cascade
 
-`formation.yaml` sets `interface: acceleration`, and `command_bridge` has to run with
-`-p interface:=acceleration` to match. ArduCopter then integrates the commanded acceleration into
-its own velocity and position targets, so each drone is a double integrator, **p̈ = a**. The law
-above stays, as the **outer loop**: its output is no longer sent, it is the velocity the drone
-should have. An **inner loop** turns the velocity error into an acceleration:
+`formation.yaml` sets `interface: acceleration` in its shared section, and `command_bridge` runs
+on the same file (`--params-file`), so both sides always agree. Each drone is then a double
+integrator, **p̈ = a**. The law above stays, as the **outer loop**: its output is no longer sent,
+it is the velocity the drone should have. An **inner loop** turns the velocity error into an
+acceleration:
 
 ```
 v_ref = v_d + v_max · tanh(K‖e‖ / v_max) · e/‖e‖     (the law above, clamped to v_max)
-a     = k_v · (v_ref − v),        ‖a_xy‖ ≤ a_max_xy,  |a_z| ≤ a_max_z
+a     = a_ff + k_v · (v_ref − v_g),   ‖a_xy‖ ≤ a_max_xy,  |a_z| ≤ a_max_z
 ```
 
-v is the measured velocity: the odometry twist, which MAVROS gives in the body frame, rotated into
-world ENU with the odometry's orientation. Yaw is unchanged and still goes out as a yaw rate.
+Yaw is unchanged and still goes out as a yaw rate.
+
+**a_ff** is the feedforward: how fast v_ref moves because the target accelerates (its velocity,
+differentiated on the leader's stamps). Without it the drone only reacts once its error has grown;
+with it the error during shape changes dropped from 0.24 to 0.07–0.12 m in SITL. While v_ref is
+held at v_max only the part of the target's acceleration that *turns* v_ref passes: a target that
+outruns the drone (a 3 m change in 1 s asks for 4.5 m/s) must not brake it with its own
+deceleration while the drone is still far behind. That braking was the rebound in such changes.
+
+**v_g depends on ArduCopter's `GUID_OPTIONS`** (`guided_options` in the yaml, shared with the
+bridge):
+
+- **0, the default.** ArduCopter does not just apply the acceleration: it integrates it into a
+  velocity and a position of its own and keeps correcting the drone towards them. Measured
+  open-loop: a 1 m/s² pulse overshoots its velocity by ~35 % and then sinks back. Closing on the
+  measured velocity v corrected the drone's lag a second time on top of ArduCopter (two jolts per
+  manoeuvre, the drone reaching 1.7 m/s² on a 1.0 command). So v_g is a model of ArduCopter's own
+  velocity: v_g' = a, from the measured velocity at enable. `k_g` can pull it back towards v,
+  off by default because it brings part of the double correction back.
+- **48** (bits 4 and 5). ArduCopter keeps no velocity or position of its own in xy and applies the
+  acceleration as asked: the same pulse lands on its velocity and stays there. v_g is then just v
+  in xy. ArduCopter still limits the jerk (`PSC_NE_JERK`, 5 m/s³), so fast reversals arrive
+  smoothed, and z keeps its own loop (there is no option for z). Bit 5 also makes ArduCopter
+  **ignore velocity targets in xy**, so it is only for the acceleration interface; the bridge
+  refuses the combination and checks every drone's value.
+
+The same scripted flight (leader 0.3 m/s and 0.1 rad/s, then line → square) with both values: max
+`|e|` was alike (0.09–0.22 m), but what was left 4–8 s after the leader's yaw and the shape change
+was 0.10–0.17 m with 0 and 0.01–0.02 m with 48. With 0, v_g drifts from ArduCopter's own velocity
+and only the position error corrects it; with 48 there is nothing to model.
 
 **Why it still converges.** Call the inner loop's error s = v − v_ref. While a is not
 saturated:
@@ -105,13 +133,13 @@ fed forward. Two things keep the ball small:
   0.25 m/s and the transient error near 0.3 m. Measured: 0.14 m (table below). With the leader at
   rest v̇_ref → 0, s → 0 and so does e.
 
-There is no feedforward of v̇_ref yet (a = k_v·(v_ref − v) only); add it if the errors call for it.
+a_ff covers the target's part of v̇_ref; the tanh term's part is still corrected by feedback.
 
 **Stopping is different.** Zero acceleration does not stop a drone, it keeps its velocity. When
 the controller disables, or its odometry or target goes stale, it sends one braking command
-(−k_v·v) and then goes quiet; `command_bridge`, seeing no newer command, sends zero velocity after
-its `stale_timeout` and ArduCopter brakes. Repeating a zero acceleration would keep the drone
-coasting.
+(−k_v·v) and then goes quiet; `command_bridge`, seeing no newer command, holds the position the
+drone had then (a position target, because with `GUID_OPTIONS` 48 zero velocity would be ignored).
+Repeating a zero acceleration would keep the drone coasting.
 
 ## Frames
 
@@ -185,13 +213,13 @@ as a backstop.
 
 Follow the [Gazebo runbook](../../docs/GAZEBO_RUNBOOK.md) for setup and the [formation and mochila replay procedure](../../docs/GAZEBO_RUNBOOK.md#formation-and-mochila-replay) for panel operation. The launch starts the leader, one controller per drone, the panel and, with `use_sim_time:=true`, the Gazebo clock relay. Gazebo supplies the clock during bag playback.
 
-The controllers publish acceleration by default (`interface: acceleration` in `formation.yaml`),
-so start the bridge in the same interface. If they do not match, the bridge never receives a
-command and the drones just hold. Raise its `max_xy_speed` to match `v_max_xy` too (its default
-1.0 would cut it):
+The controllers publish acceleration by default (`interface: acceleration` in `formation.yaml`).
+Start the bridge on the same file, so it listens to that interface and takes the matching limits
+(`command_bridge` section: `max_xy_speed` 1.5 for `v_max_xy`, `max_xy_accel` 1.5 for `a_max_xy`):
 
 ```bash
-ros2 run swarm_nodes command_bridge --ros-args -p interface:=acceleration -p max_xy_speed:=1.5
+ros2 run swarm_nodes command_bridge --ros-args --params-file \
+    $(ros2 pkg prefix swarm_formation)/share/swarm_formation/config/formation.yaml
 ```
 
 To analyze a flight, set `record:=true` on the formation launch. After stopping the recorder, supply the recorded output directory to `plot_errors`:
@@ -208,9 +236,11 @@ Set `experiment_bag` to the recording from that launch. The mochila input bag co
 | --- | --- | --- |
 | `k` (1/s) | the error dies faster (time constant 1/k), but the outer loop gets closer to ArduCopter's own velocity-loop bandwidth, where the integrator model stops holding. Only 0.8 has been tested; raise in small steps | 0.8 |
 | `v_max_xy`, `v_max_z` | large errors close faster; the cap on the whole command. Keep them at or below `command_bridge`'s limits (`max_xy_speed`, `max_z_speed`), which clamp anyway | 1.5 / 0.5 |
-| `interface` | `velocity` sends `cmd_vel` as before; `acceleration` runs the cascade and sends `cmd_accel`. Must match `command_bridge` | `acceleration` (yaml) |
+| `interface` (shared) | `velocity` sends `cmd_vel` as before; `acceleration` runs the cascade and sends `cmd_accel`. The bridge reads the same line | `acceleration` (yaml) |
+| `guided_options` (shared) | the drones' `GUID_OPTIONS`, not a gain: 0 or 48 (see above). Set the drones to it before arming; the bridge ignores a drone that differs | 0 |
 | `k_v` (1/s) | velocity follows v_ref more tightly, so the error ball shrinks; too high and it hits `a_max` constantly and starts to chatter. Keep it well above `k` | 2.0 |
-| `a_max_xy`, `a_max_z` (m/s²) | large velocity errors close faster. Keep them at or below `command_bridge`'s `max_xy_accel` / `max_z_accel` (1.0 / 0.5) | 1.0 / 0.5 |
+| `k_g` (1/s) | with `guided_options` 0, v_g drifts less from the measured velocity, at the cost of more oscillation after the leader starts or stops | 0 |
+| `a_max_xy`, `a_max_z` (m/s²) | large velocity errors close faster. Keep them at or below `command_bridge`'s `max_xy_accel` / `max_z_accel` | 1.5 / 0.5 |
 | `k_yaw` | heading converges faster; capped by `yaw_rate_max` | 0.8 |
 | `ki` | steady wind offsets get removed; too high and it oscillates. If a constant offset appears outdoors, 0.05–0.1 is a cautious (untested) place to start | 0 |
 | leader `max_speed_xy`, `max_yaw_rate` | the formation moves faster, but eats the feedback's authority (see above) | 0.8, 0.15 |
