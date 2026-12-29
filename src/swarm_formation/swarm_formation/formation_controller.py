@@ -11,10 +11,22 @@ interface), and the law above becomes the outer loop of a cascade. Its output is
 drone should have, and an inner loop turns the velocity error into an acceleration:
 
     v_ref = v_d + v_max tanh(K |e| / v_max) e / |e|
-    a     = k_v (v_ref - v),   |a| <= a_max
+    a     = a_ff + k_v (v_ref - v_g),   |a| <= a_max,   v_g' = a + k_g (v - v_g)
 
 The inner loop has to be faster than the outer one (k_v well above K) for the velocity to follow
-v_ref closely, so the outer loop still sees p' ~ v_ref.
+v_ref closely, so the outer loop still sees p' ~ v_ref. a_ff, the feedforward, is the rate at
+which v_ref changes because the target accelerates, so the drone speeds up with the leader
+instead of after its error grows. While v_ref is held at v_max only the part of the target's
+acceleration that turns v_ref passes: a target outrunning the drone must not brake it with its
+own deceleration while the drone is still far behind.
+
+v_g is not the measured velocity v. ArduCopter integrates our accelerations into a velocity of
+its own and holds the drone to it, correcting the drone's lag itself; closing on the measured,
+lagging velocity corrected that lag a second time and overshot. So the inner loop integrates its
+own commands the same way. When ArduCopter applies less than we ask (the bridge capping the
+speed, its own jerk limit), v_g runs ahead of the drone and the position error makes up for it.
+k_g > 0 also pulls v_g back to v; it is off by default because it counts part of the lag twice
+again, so the drone oscillates a little more after the leader starts or stops.
 
 In:  odom, formation_target, mavros/state.  Out: formation_error and cmd_vel (Twist) or
 cmd_accel (Accel, angular.z = yaw rate), to command_bridge.
@@ -69,6 +81,16 @@ def clamp_norm(vector, limit):
     return [c * limit / norm for c in vector], True
 
 
+def clamp_rate(vector, rate, limit):
+    """How fast clamp_norm(vector, limit) changes when vector changes at `rate`: fully inside
+    the limit, but on it only the part that turns the vector, as the length is held."""
+    norm = math.sqrt(sum(c * c for c in vector))
+    if norm <= limit:
+        return list(rate)
+    along = sum(r * c for r, c in zip(rate, vector)) / norm
+    return [(r - along * c / norm) * limit / norm for r, c in zip(rate, vector)]
+
+
 class FormationController(Node):
     def __init__(self):
         super().__init__('formation_controller')
@@ -97,16 +119,20 @@ class FormationController(Node):
             raise ValueError(f"interface must be 'velocity' or 'acceleration', not {interface!r}")
         self.accel_mode = interface == 'acceleration'
         self.k_v = p('k_v', 2.0).value              # 1/s; inner velocity loop
-        self.a_max_xy = p('a_max_xy', 1.0).value    # m/s^2
+        self.k_g = p('k_g', 0.0).value              # 1/s; pulls v_g to the measured velocity, off
+        self.a_max_xy = p('a_max_xy', 1.5).value    # m/s^2
         self.a_max_z = p('a_max_z', 0.5).value
 
         self.pose = None        # (position[3], yaw, velocity[3], receipt time)
-        self.target = None      # (position[3], velocity[3], yaw, yaw rate, receipt time)
+        # (position[3], velocity[3], yaw, yaw rate, acceleration[3], stamp, receipt time)
+        self.target = None
         self.mode, self.armed = '', False
         self.enabled = False
         self.holding = False    # acceleration mode: the stop for stale data was already sent
         self.integral = [0.0, 0.0, 0.0]
         self.last_tick = None
+        self.ghost = None       # acceleration mode: v_g, ArduCopter's integrated velocity
+        self.last_accel = [0.0, 0.0, 0.0]
 
         if self.accel_mode:
             self.cmd_pub = self.create_publisher(Accel, 'cmd_accel', 10)
@@ -124,7 +150,8 @@ class FormationController(Node):
         self.create_timer(1.0 / rate_hz, self.tick)
         self.get_logger().info(
             f'K {self.k} 1/s, v_max {self.v_max_xy}/{self.v_max_z} m/s, ki {self.ki}, {interface}'
-            + (f' (k_v {self.k_v} 1/s, a_max {self.a_max_xy}/{self.a_max_z} m/s^2)'
+            + (f' (k_v {self.k_v} 1/s, k_g {self.k_g} 1/s, '
+               f'a_max {self.a_max_xy}/{self.a_max_z} m/s^2)'
                if self.accel_mode else '') + '; disabled until ~/enable')
 
     def now(self):
@@ -149,8 +176,17 @@ class FormationController(Node):
 
     def on_target(self, msg):
         p, v = msg.pose.pose.position, msg.twist.twist.linear
-        self.target = ([p.x, p.y, p.z], [v.x, v.y, v.z], yaw_of(msg.pose.pose.orientation),
-                       msg.twist.twist.angular.z, self.now())
+        velocity = [v.x, v.y, v.z]
+        # Odometry carries no acceleration, so differentiate the target velocity. The leader's
+        # stamps, not receipt times, so delivery jitter does not turn into acceleration noise.
+        stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        accel = [0.0, 0.0, 0.0]
+        if self.target is not None:
+            dt = stamp - self.target[5]
+            if 0.0 < dt < self.stale_timeout:
+                accel = [(c - prev) / dt for c, prev in zip(velocity, self.target[1])]
+        self.target = ([p.x, p.y, p.z], velocity, yaw_of(msg.pose.pose.orientation),
+                       msg.twist.twist.angular.z, accel, stamp, self.now())
 
     def on_state(self, msg):
         self.mode, self.armed = msg.mode, msg.armed
@@ -186,6 +222,7 @@ class FormationController(Node):
             return response
         self.integral = [0.0, 0.0, 0.0]
         self.holding = False
+        self.ghost = None
         self.enabled = True
         self.active_pub.publish(Bool(data=True))
         self.get_logger().info('ENABLED')
@@ -230,13 +267,14 @@ class FormationController(Node):
             if self.enabled and not (self.accel_mode and self.holding):
                 self.stop()
                 self.holding = True
+                self.ghost = None   # the bridge's stop resets ArduCopter's velocity too
                 self.get_logger().warn('odometry or target stale: stopping',
                                        throttle_duration_sec=2.0)
             return
         self.holding = False
 
         position, yaw, velocity, _ = self.pose
-        goal, v_d, yaw_d, yaw_rate_d, _ = self.target
+        goal, v_d, yaw_d, yaw_rate_d, a_d, _, _ = self.target
         goal = [min(hi, max(lo, g)) for g, lo, hi in zip(goal, self.fence_min, self.fence_max)]
         e = [g - x for g, x in zip(goal, position)]
 
@@ -254,6 +292,9 @@ class FormationController(Node):
         u = [v_d[0] + u_xy[0], v_d[1] + u_xy[1], v_d[2] + u_z[0]]
         if self.ki > 0.0:
             u = [c + self.ki * i for c, i in zip(u, self.integral)]
+        # Feedforward: how fast the clamped v_ref moves as the target accelerates.
+        a_ff = (clamp_rate(u[:2], a_d[:2], self.v_max_xy)
+                + clamp_rate(u[2:], a_d[2:], self.v_max_z))
         u_xy, sat_xy = clamp_norm(u[:2], self.v_max_xy)
         u_z, sat_z = clamp_norm(u[2:], self.v_max_z)
         u = u_xy + u_z
@@ -268,6 +309,7 @@ class FormationController(Node):
             if (position[k] < self.fence_min[k] and u[k] < 0.0) or \
                (position[k] > self.fence_max[k] and u[k] > 0.0):
                 u[k] = 0.0
+                a_ff[k] = 0.0
 
         yaw_error = wrap(yaw_d - yaw)
         yaw_rate = yaw_rate_d + max(-self.yaw_rate_max,
@@ -275,12 +317,20 @@ class FormationController(Node):
         yaw_rate = max(-self.yaw_rate_max, min(self.yaw_rate_max, yaw_rate))
 
         if self.accel_mode:
+            # ArduCopter starts its velocity where the drone is, then integrates what we send.
+            if self.ghost is None:
+                self.ghost = list(velocity)
+            else:
+                self.ghost = [g + (a + self.k_g * (v - g)) * dt
+                              for g, a, v in zip(self.ghost, self.last_accel, velocity)]
             # u is now v_ref, the outer loop's velocity; the inner loop chases it.
-            a_xy, _ = clamp_norm([self.k_v * (r - v) for r, v in zip(u[:2], velocity[:2])],
+            a_xy, _ = clamp_norm([f + self.k_v * (r - g)
+                                  for f, r, g in zip(a_ff[:2], u[:2], self.ghost[:2])],
                                  self.a_max_xy)
-            a_z, _ = clamp_norm([self.k_v * (u[2] - velocity[2])], self.a_max_z)
+            a_z, _ = clamp_norm([a_ff[2] + self.k_v * (u[2] - self.ghost[2])], self.a_max_z)
+            self.last_accel = a_xy + a_z
             cmd = Accel()
-            cmd.linear.x, cmd.linear.y, cmd.linear.z = a_xy + a_z
+            cmd.linear.x, cmd.linear.y, cmd.linear.z = self.last_accel
         else:
             cmd = Twist()
             cmd.linear.x, cmd.linear.y, cmd.linear.z = u

@@ -106,7 +106,7 @@ class CommandBridge(Node):
             raise ValueError(f"interface must be 'velocity' or 'acceleration', "
                              f"not {self.interface!r}")
         self.accel_mode = self.interface == 'acceleration'
-        self.max_xy_accel = self.declare_parameter('max_xy_accel', 1.0).value    # m/s^2
+        self.max_xy_accel = self.declare_parameter('max_xy_accel', 1.5).value    # m/s^2
         self.max_z_accel = self.declare_parameter('max_z_accel', 0.5).value      # m/s^2
         # 1/s. How hard the speed limit pulls back: the allowed acceleration along the velocity
         # is this times the speed still left before the limit.

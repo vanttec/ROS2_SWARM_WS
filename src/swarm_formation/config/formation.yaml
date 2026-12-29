@@ -43,7 +43,8 @@ formation_leader:
     max_pose_jump: 1.0          # m between odometry messages -> frame changed, disable
     interface: acceleration     # velocity | acceleration; run command_bridge with the same
     k_v: 2.0                    # 1/s; inner velocity loop, keep well above k
-    a_max_xy: 1.0               # m/s^2; same as command_bridge's max_xy_accel
+    k_g: 0.0                    # 1/s; pulls v_g to the measured velocity; off, see the controller
+    a_max_xy: 1.5               # m/s^2; same as command_bridge's max_xy_accel
     a_max_z: 0.5                # m/s^2; same as command_bridge's max_z_accel
 
 formation_panel:
