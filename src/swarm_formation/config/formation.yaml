@@ -1,7 +1,7 @@
 # Formation experiment parameters. See README.md, "Tuning".
 
-# Shared by the leader, the four controllers and command_bridge. Run the bridge on this file too
-# (ros2 run swarm_nodes command_bridge --ros-args --params-file <this file>), so the interface the
+# Shared by the leader, the four controllers and command_bridge. Start the bridge with
+# `ros2 launch swarm_formation bridge.launch.py`, which loads this file too, so the interface the
 # controllers publish and the one the bridge listens to come from one line.
 /**:
   ros__parameters:
@@ -9,8 +9,9 @@
     # Box in swarm_origin (east, north, up), metres.
     fence_min: [-15.0, -15.0, 1.0]
     fence_max: [25.0, 15.0, 10.0]
-    interface: acceleration     # velocity | acceleration
-    guided_options: 0           # the drones' GUID_OPTIONS; 48 = pure acceleration layer (bridge)
+    # velocity | acceleration. Each needs the drones' GUID_OPTIONS set before arming: velocity 0,
+    # acceleration 48 (docs/ACCELERATION_HANDBOOK.md); the bridge ignores a drone that differs.
+    interface: acceleration
 
 formation_leader:
   ros__parameters:

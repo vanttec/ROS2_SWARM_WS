@@ -28,8 +28,9 @@ speed, its own jerk limit), v_g runs ahead of the drone and the position error m
 k_g > 0 also pulls v_g back to v; it is off by default because it counts part of the lag twice
 again, so the drone oscillates a little more after the leader starts or stops.
 
-With GUID_OPTIONS bit 5 set (guided_options, shared with command_bridge) ArduCopter keeps no
-velocity of its own in xy, so there is nothing to model and v_g is the measured velocity there.
+With GUID_OPTIONS bit 5 set, acceleration's default (48, as in command_bridge), ArduCopter keeps
+no velocity of its own in xy, so there is nothing to model and v_g is the measured velocity there.
+The model only runs if guided_options overrides that with 0.
 
 In:  odom, formation_target, mavros/state.  Out: formation_error and cmd_vel (Twist) or
 cmd_accel (Accel, angular.z = yaw rate), to command_bridge.
@@ -123,8 +124,12 @@ class FormationController(Node):
         self.accel_mode = interface == 'acceleration'
         self.k_v = p('k_v', 2.0).value              # 1/s; inner velocity loop
         self.k_g = p('k_g', 0.0).value              # 1/s; pulls v_g to the measured velocity, off
-        # ArduCopter's GUID_OPTIONS; bit 5 (32) means it does not hold a velocity of its own in xy.
-        self.ardupilot_holds_xy = not p('guided_options', 0).value & 32
+        # ArduCopter's GUID_OPTIONS, -1 for the interface's own (command_bridge); bit 5 (32) means
+        # it does not hold a velocity of its own in xy.
+        options = p('guided_options', -1).value
+        if options < 0:
+            options = 48 if self.accel_mode else 0
+        self.ardupilot_holds_xy = not options & 32
         self.a_max_xy = p('a_max_xy', 1.5).value    # m/s^2
         self.a_max_z = p('a_max_z', 0.5).value
 

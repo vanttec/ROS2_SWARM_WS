@@ -61,9 +61,11 @@ With GUID_OPTIONS 0 ArduCopter also integrates our accelerations into velocity a
 targets of its own and keeps correcting towards them, on top of what we send. Bits 4 and 5 (48)
 turn that off in xy, so the drone does what it is asked, p'' = a, and an external controller is
 the only loop. But bit 5 also makes ArduCopter ignore velocity targets in xy, which breaks the
-velocity interface. So guided_options says which one the drones are set to: the bridge refuses
-velocity with bit 5, reads GUID_OPTIONS from each drone through MAVROS, and ignores the commands
-for a drone whose bits 4 and 5 differ from it. It never changes the parameter itself.
+velocity interface. So each interface has its value -- velocity 0, acceleration 48 -- and the
+drones must be set to it before arming. The bridge reads GUID_OPTIONS from each drone through
+MAVROS and ignores the commands for a drone whose bits 4 and 5 differ. It never changes the
+parameter itself. guided_options overrides the expected value (acceleration on drones left at 0);
+velocity with bit 5 is refused.
 """
 import math
 
@@ -131,8 +133,9 @@ class CommandBridge(Node):
         # 1/s. How hard the speed limit pulls back: the allowed acceleration along the velocity
         # is this times the speed still left before the limit.
         self.speed_limit_gain = self.declare_parameter('speed_limit_gain', 2.0).value
-        # The GUID_OPTIONS the drones are expected to have. See the docstring.
-        self.guided_options = self.declare_parameter('guided_options', 0).value
+        # The GUID_OPTIONS the drones must have; -1 means the interface's own (docstring).
+        options = self.declare_parameter('guided_options', -1).value
+        self.guided_options = options if options >= 0 else (48 if self.accel_mode else 0)
         if not self.accel_mode and self.guided_options & NO_VEL_XY:
             raise ValueError('guided_options with bit 5 (32) makes ArduCopter ignore velocity '
                              'targets in xy; use it only with interface:=acceleration')
@@ -203,12 +206,12 @@ class CommandBridge(Node):
         return self.get_clock().now().nanoseconds * 1e-9
 
     def read_guided_options(self):
-        """Ask each drone's MAVROS for GUID_OPTIONS until it answers (it pulls parameters after
-        connecting, so the first answers can come back empty)."""
+        """Ask each drone's MAVROS for GUID_OPTIONS, every 2 s for the whole session: the first
+        answers can come back empty (MAVROS pulls parameters after connecting), and a value set
+        after the bridge started, right or wrong, must take effect without a restart."""
         for ns in self.drone_ns:
             client = self.param_clients[ns]
-            if self.fcu_options[ns] is not None or self.options_pending[ns] \
-                    or not client.service_is_ready():
+            if self.options_pending[ns] or not client.service_is_ready():
                 continue
             self.options_pending[ns] = True
             future = client.call_async(GetParameters.Request(names=['GUID_OPTIONS']))
@@ -220,7 +223,10 @@ class CommandBridge(Node):
         if result is None or not result.values \
                 or result.values[0].type != ParameterType.PARAMETER_INTEGER:
             return                                  # not pulled yet; asked again in 2 s
-        self.fcu_options[ns] = result.values[0].integer_value
+        value = result.values[0].integer_value
+        if value == self.fcu_options[ns]:
+            return
+        self.fcu_options[ns] = value
         if self.options_mismatch(ns):
             self.get_logger().error(
                 f'{ns}: GUID_OPTIONS is {self.fcu_options[ns]}, expected '

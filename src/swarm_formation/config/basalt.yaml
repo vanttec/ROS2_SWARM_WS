@@ -1,13 +1,12 @@
 # Noe Sanchez's Basalt controller on our drones (basalt.launch.py). Loaded after formation.yaml,
-# so only what differs is here. command_bridge must load both files too.
+# so only what differs is here. Start the bridge with bridge.launch.py basalt:=true.
 
 /**:
   ros__parameters:
-    interface: acceleration
     # control.cpp closes position and velocity itself as if the drone were p'' = a, so ArduCopter
-    # must not add loops of its own: set GUID_OPTIONS 48 on every drone before arming. The bridge
-    # checks it and ignores a drone that differs.
-    guided_options: 48
+    # must not add loops of its own: acceleration with GUID_OPTIONS 48 on every drone (the bridge
+    # checks it and ignores a drone that differs).
+    interface: acceleration
 
 formation_leader:
   ros__parameters:
