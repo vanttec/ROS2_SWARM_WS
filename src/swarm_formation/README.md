@@ -280,3 +280,64 @@ with the leader limits above (0.3 m/s, 0.15 rad/s) and v_max 1.0. Max `|e|` over
 Both kept all four controllers on throughout and landed all four.
 
 Not tested yet: the integral term, wind, and anything on real aircraft, in either interface.
+
+## Basalt: Noe Sanchez's controller on our drones
+
+[Basalt](https://github.com/Noe-Sanchez/Basalt)'s `control_node` (`basalt_sim/src/control.cpp`)
+is an adaptive sliding mode on position (σ = ė + λe) written for Gazebo motor speeds.
+`basalt.launch.py` flies it on our stack **without changing its code**: per drone, one
+`control_node` and one `basalt_adapter`, with our leader and panel giving the references.
+
+What is adapted on our side, and why:
+
+| Issue | Done in |
+| --- | --- |
+| Its topics are absolute (`/control_1/...`, `/model/x500_1/odometry`) | remapped into `/droneN/basalt/...` per copy (launch) |
+| It subscribes reliable; our `odom` and `formation_target` are best effort | the adapter republishes them as reliable `basalt/odom`, `basalt/reference` |
+| It outputs motor speeds | ignored; the adapter takes `control_force` and sends **a = (−F_x, −F_y, F_z) / m** to `cmd_accel`. The xy minus is its attitude convention: for a target 1 m east it reports F_x = −2.5 N and tilts towards +x (checked offline and in flight) |
+| It closes position and velocity itself, as if p̈ = a | `guided_options: 48` (`basalt.yaml`): ArduCopter adds no loops of its own in xy |
+| It saturates at 2.5 m/s² per axis, 1.0 in z, with an adaptive gain | the bridge's limits sit just above (3.6 / 1.1), so it never trims what the sliding mode asks for; the leader is slowed (0.3 m/s, 0.1 rad/s) so targets stay under the bridge's 1 m/s |
+| It streams all the time, and aims for z = 2 m before its first reference | the adapter forwards only after `~/enable`, in GUIDED, armed, above `min_altitude`, with fresh odometry, target and force; disables on a mode change or a pose jump; stops on stale data (as `formation_controller`) |
+| Yaw is its motor-level attitude loop | yaw rate towards the target's yaw, as in `formation_controller` |
+
+The adapter runs under the name `formation_controller`, so the panel's CTRL buttons reach it.
+
+**Building it.** The whole `basalt_sim` package needs `crazyflie_interfaces`, GLFW and MuJoCo.
+`control_node` alone needs only `rclcpp`, `actuator_msgs`, Eigen and `tf2_ros`, all already here, so
+for SITL its `control.cpp` can also be built on its own in a small package (`basalt_package:=` names
+whichever package provides `control_node`). Build it in its own workspace and source it before the
+launch.
+
+**Running it in SITL.** As in [Running it in SITL](#running-it-in-sitl), but before arming set every
+drone to `GUID_OPTIONS` 48, start the bridge on both files, and launch `basalt.launch.py`:
+
+```bash
+for i in 1 2 3 4; do ros2 param set /drone$i/mavros/param GUID_OPTIONS 48; done
+CFG=$(ros2 pkg prefix swarm_formation)/share/swarm_formation/config
+ros2 run swarm_nodes command_bridge --ros-args --params-file $CFG/formation.yaml --params-file $CFG/basalt.yaml
+ros2 launch swarm_formation basalt.launch.py use_sim_time:=true
+```
+
+`GUID_OPTIONS` stays in each drone's EEPROM: set it back to 0 before flying `formation_controller`
+on the default `formation.yaml`, or the bridge ignores those drones.
+
+**Measured in SITL** (four drones, line at 3 m, leader limits from `basalt.yaml`), max `|e|` over
+the four drones:
+
+| Phase | max `\|e\|` | mean `\|e\|`, 2nd half | max speed | max ‖a_xy‖ sent |
+| --- | --- | --- | --- | --- |
+| Hover after enabling | 0.28 m | 0.19 m | 0.52 m/s | 2.1 m/s² |
+| Leader east at 0.3 m/s | 0.37 m | 0.17 m | 0.90 m/s | 2.3 m/s² |
+| Leader stops | 0.33 m | 0.22 m | 0.70 m/s | 2.4 m/s² |
+| Leader yaw at 0.1 rad/s | 0.43 m | 0.18 m | 1.09 m/s | 2.5 m/s² |
+| Yaw stops | 0.49 m | 0.19 m | 0.89 m/s | 3.0 m/s² |
+| line → square | 0.38 m | 0.21 m | 1.30 m/s | 2.4 m/s² |
+| drone1's `control_node` killed | adapter stopped it, bridge held position: 0.33 m travelled, then 0.02 m/s | | | |
+
+All four stayed enabled and landed. The ~0.2 m that stays while hovering is the sliding mode's
+own boundary layer (μ = 0.75 in `control.cpp`), not the interface. The bridge's speed limit,
+which only caps acceleration along the velocity, let the square transition reach 1.30 m/s against
+its 1.0, because at 3.6 m/s² the drone gets past the limit before the cap bites.
+
+Not tested yet: Basalt on real aircraft, its `feedforward` and `gains` topics, and Basalt's own
+reference generator (`odom_formations`), which expects the leader's velocity in its body frame.

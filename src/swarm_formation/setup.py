@@ -33,6 +33,7 @@ setup(
             'formation_panel = swarm_formation.formation_panel:main',
             'plot_errors = swarm_formation.plot_errors:main',
             'gz_clock = swarm_formation.gz_clock:main',
+            'basalt_adapter = swarm_formation.basalt_adapter:main',
         ],
     },
 )

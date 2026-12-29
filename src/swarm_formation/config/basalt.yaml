@@ -1,0 +1,30 @@
+# Noe Sanchez's Basalt controller on our drones (basalt.launch.py). Loaded after formation.yaml,
+# so only what differs is here. command_bridge must load both files too.
+
+/**:
+  ros__parameters:
+    interface: acceleration
+    # control.cpp closes position and velocity itself as if the drone were p'' = a, so ArduCopter
+    # must not add loops of its own: set GUID_OPTIONS 48 on every drone before arming. The bridge
+    # checks it and ignores a drone that differs.
+    guided_options: 48
+
+formation_leader:
+  ros__parameters:
+    # Targets stay well under the bridge's 1 m/s even at the line's ends (0.3 + 0.1 * 4.5 m).
+    max_speed_xy: 0.3           # m/s
+    max_yaw_rate: 0.1           # rad/s
+
+# basalt_adapter, launched under this name so the panel reaches it.
+/**/formation_controller:
+  ros__parameters:
+    mass: 2.0                   # kg; the m hard-coded in control.cpp
+
+command_bridge:
+  ros__parameters:
+    max_xy_speed: 1.0           # m/s
+    # control.cpp saturates each of x and y at 2.5 m/s^2, so up to 3.5 diagonally, and z at 1.0.
+    # The bridge's limits sit just above, so it never trims what the sliding mode asks for (its
+    # adaptive gain would read the trim as error that will not go away and keep growing).
+    max_xy_accel: 3.6           # m/s^2
+    max_z_accel: 1.1            # m/s^2
