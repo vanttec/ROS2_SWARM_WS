@@ -2,8 +2,7 @@
 control_node and one basalt_adapter (see basalt_adapter.py). Like formation.launch.py, MAVROS,
 odom_relay and command_bridge run separately; the bridge takes both parameter files too:
 
-    ros2 run swarm_nodes command_bridge --ros-args --params-file .../formation.yaml \
-        --params-file .../basalt.yaml
+    ros2 launch swarm_formation bridge.launch.py basalt:=true
     ros2 launch swarm_formation basalt.launch.py use_sim_time:=true    # SITL + Gazebo
 
 control_node comes from Noe's basalt_sim package, built in its own workspace and sourced before
